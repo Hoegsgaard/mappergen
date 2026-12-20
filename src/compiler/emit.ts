@@ -20,6 +20,8 @@ export function printExpr(expr: Expr): string {
 	switch (expr.kind) {
 		case 'source':
 			return 'source';
+		case 'param':
+			return expr.name;
 		case 'access':
 			return `${expr.from ? printExpr(expr.from) : 'source'}${expr.optional ? '?.' : ''}[${JSON.stringify(expr.field)}]`;
 		case 'item':
@@ -48,7 +50,7 @@ export function printGuard(guard: Guard): string {
 		case 'defined':
 			return `${printExpr(guard.argument)} !== undefined`;
 		case 'has':
-			return `${JSON.stringify(guard.field)} in source`;
+			return `${JSON.stringify(guard.field)} in ${guard.from ? printExpr(guard.from) : 'source'}`;
 	}
 }
 
@@ -57,6 +59,18 @@ function printBody(method: MethodPlan): string {
 	if (method.kind === 'values') {
 		const entries = method.entries.map(([from, to]) => `${from}: ${to}`).join(', ');
 		return `    return ({ ${entries} } as const)[source];`;
+	}
+
+	if (method.update) {
+		// The target ends up as a fresh mapping would leave it: a field a fresh mapping omits is removed.
+		const assignments = method.fields.map(({ target, expression, guard }) => {
+			const key = JSON.stringify(target);
+			const assignment = `target[${key}] = ${printExpr(expression)};`;
+			return guard
+				? `    if (${printGuard(guard)}) { ${assignment} } else { delete target[${key}]; }`
+				: `    ${assignment}`;
+		});
+		return assignments.join('\n');
 	}
 
 	if (method.construct) {

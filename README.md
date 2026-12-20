@@ -157,7 +157,11 @@ line on the mapping method, read as "target gets source":
 | `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself. |
 | `@map . = method(.)`                  | On a list mapping method: name the method for each element.                   |
 | `@ignore target`                      | Leave an optional target out on purpose.                                      |
+| `@ignore *`                           | Leave out every target without a source that can do without one.              |
 | `@map Done = COMPLETED`               | On a method between two literal unions: map one value to another.             |
+| `@inverse toDto`                      | Reuse a sibling method's renames the other way round.                         |
+| `update(target, source): void`        | Assign into an existing object instead of creating one.                       |
+| `toDto(row, viewer)`                  | Several sources; point at one with `@map role = viewer.role`.                 |
 | Source-only field                     | Exclude it from the result.                                                   |
 
 A method is matched by its types: an abstract method is a **mapping method**, whose

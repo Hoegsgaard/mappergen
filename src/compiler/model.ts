@@ -19,13 +19,19 @@ export type Operand = { kind: 'path'; path: Path } | { kind: 'literal'; text: st
 export type Rule =
 	| { kind: 'map'; target: Operand; source: Operand; via?: MethodRef }
 	| { kind: 'default'; target: Path; value: string }
-	| { kind: 'ignore'; target: Path };
+	| { kind: 'ignore'; target: Path }
+	/** `@ignore *`: every target that can do without a value and has no source is left out. */
+	| { kind: 'ignoreUnmapped' }
+	/** `@inverse method`: the named method's renames, read the other way. */
+	| { kind: 'inverse'; method: string };
 
 export type Empty = 'null' | 'undefined';
 
 /** A generated value, independent of how it is printed. */
 export type Expr =
 	| { kind: 'source' }
+	/** One of several source parameters, by its own name. */
+	| { kind: 'param'; name: string }
 	| { kind: 'access'; field: string; from?: Expr; optional?: boolean }
 	| { kind: 'item'; name: string }
 	| { kind: 'literal'; text: string }
@@ -40,7 +46,7 @@ export type Expr =
 export type Guard =
 	| { kind: 'present'; argument: Expr }
 	| { kind: 'defined'; argument: Expr }
-	| { kind: 'has'; field: string };
+	| { kind: 'has'; field: string; from?: Expr };
 
 export interface FieldPlan {
 	target: string;
@@ -55,7 +61,7 @@ interface MethodRange {
 }
 
 export type MethodPlan =
-	| (MethodRange & { kind: 'object'; construct?: string; fields: FieldPlan[] })
+	| (MethodRange & { kind: 'object'; construct?: string; update?: boolean; fields: FieldPlan[] })
 	| (MethodRange & { kind: 'list'; expression: Expr })
 	| (MethodRange & { kind: 'values'; entries: [source: string, target: string][] });
 

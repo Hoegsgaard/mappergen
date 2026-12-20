@@ -10,13 +10,16 @@ const MAP = new RegExp(
 );
 const DEFAULT = new RegExp(String.raw`^(${IDENTIFIER})\s*=\s*(${LITERAL})$`);
 const IGNORE = new RegExp(`^${IDENTIFIER}$`);
+const INVERSE = new RegExp(`^${IDENTIFIER}$`);
 const LITERAL_ONLY = new RegExp(`^(?:${LITERAL})$`);
 
 export const MAP_SYNTAX =
 	'Expected @map target = source, @map target = method(source), @map target = Mapper.method(source) or @map target = "constant", where \'.\' is the whole value.';
 export const DEFAULT_SYNTAX =
 	'Expected @default target = "value", with a string, number, boolean or null.';
-export const IGNORE_SYNTAX = 'Expected @ignore target.';
+export const IGNORE_SYNTAX =
+	'Expected @ignore target, or @ignore * for every target without a source that can do without one.';
+export const INVERSE_SYNTAX = 'Expected @inverse method, naming a mapping method on this mapper.';
 
 function path(text: string): string[] {
 	return text === '.' ? [] : text.split('.');
@@ -36,10 +39,18 @@ function operand(text: string): Operand {
 }
 
 /** Parse one rule tag without depending on the TypeScript compiler. */
-export function parseRule(tagName: 'map' | 'default' | 'ignore', comment: string): Rule {
+export function parseRule(
+	tagName: 'map' | 'default' | 'ignore' | 'inverse',
+	comment: string,
+): Rule {
 	if (tagName === 'ignore') {
+		if (comment === '*') return { kind: 'ignoreUnmapped' };
 		if (!IGNORE.test(comment)) throw new Error(IGNORE_SYNTAX);
 		return { kind: 'ignore', target: [comment] };
+	}
+	if (tagName === 'inverse') {
+		if (!INVERSE.test(comment)) throw new Error(INVERSE_SYNTAX);
+		return { kind: 'inverse', method: comment };
 	}
 	if (tagName === 'default') {
 		const match = DEFAULT.exec(comment);

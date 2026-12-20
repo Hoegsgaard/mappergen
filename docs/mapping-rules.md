@@ -19,9 +19,11 @@ mapper, start with the [README](../README.md).
 ## The mapper
 
 Mark a named, exported abstract class with `@mapper`. Each abstract mapping method
-must be public, have one required explicitly typed input parameter and an explicit
-return type. `getMapper(Mapper)` returns a typed, cached instance after build
-transformation; calling it without transformation fails immediately.
+must be public, with required, explicitly typed parameters and an explicit return
+type. Most take one source and return the target; a method can also take
+[several sources](#several-sources), or take the target first and return `void` to
+[update it](#update-mapping). `getMapper(Mapper)` returns a typed, cached instance
+after build transformation; calling it without transformation fails immediately.
 
 The mapper itself cannot be generic, extend another class, or declare a constructor
 or instance fields. Converters are concrete methods on it.
@@ -53,6 +55,9 @@ fields need none: see [Finding a method by its types](#finding-a-method-by-its-t
 | `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself. |
 | `@map . = method(.)`                  | On a list mapping method: name the method for each element.                   |
 | `@ignore target`                      | Leave an optional target out on purpose.                                      |
+| `@ignore *`                           | Leave out every target without a source that can do without one.              |
+| `@inverse method`                     | Reuse a sibling method's renames the other way round.                         |
+| `@map target = param.field`           | With several sources: say which parameter a field comes from.                 |
 | Source-only field                     | Exclude it from the result.                                                   |
 
 Whitespace around `=` and inside the parentheses is free: `@map name=sensorName` and
@@ -73,6 +78,11 @@ have no editor autocomplete or rename support.
 a value: an optional field, or on a class target a field with an initializer or a
 type that allows `undefined`. Ignoring a required field without a default is an
 error, since the result would not have the type it claims.
+
+`@ignore *` says the same for every target that has no source and no rule, at once.
+It fits targets built for a database: a Prisma create input makes every column with
+a default optional, and listing each one with `@ignore` says nothing. A required
+target without a source is still an error, so the rule never hides a missing field.
 
 Other JSDoc tags, including documentation tags such as `@param` and `@see`, are left
 alone. A tag that looks like a misspelled rule, such as `@maps` or `@ignor`, is
@@ -447,16 +457,108 @@ around it.
 Prisma enums are literal unions and work as they are. TypeScript's own `enum`
 declarations are not supported in value mappings yet; use a converter for those.
 
+## Update mapping
+
+A mapping method that returns `void` fills an existing object instead of creating
+one. Its first parameter is the target, the rest are sources:
+
+```ts
+/** @mapper */
+export abstract class SensorMapping {
+	abstract toDto(source: SensorRow): SensorDto;
+
+	/** @map name = sensorName */
+	abstract update(target: SensorDto, source: SensorRow): void;
+}
+
+const dto = mapping.toDto(row);
+mapping.update(dto, changedRow);
+```
+
+The rules are the same as for a fresh mapping, and so is the result: after `update`
+the target holds exactly what `toDto` would have returned. Every target field is
+assigned, including fields the source leaves empty, and an optional target whose
+optional source is absent is deleted rather than left stale. A required target
+without a source is still an error, since the target would keep a value from
+somewhere else.
+
+A class target is updated in place, so its identity, private fields and methods are
+kept. `@ignore` works for any field of an update, not only optional ones; the field
+keeps what it had. Lists and values are not updated in place: a method between two
+arrays or two literal unions has to return its result.
+
+An update method is never picked up when a field looks for a method by its types,
+and cannot be named in a rule; it is called from your code.
+
+## Several sources
+
+A mapping method can take more than one source parameter. The parameters keep their
+names, and a field is looked up in all of them:
+
+```ts
+/** @mapper */
+export abstract class ExpenseMapping {
+	/**
+	 * @map id = row.id
+	 * @map viewerRole = viewer.role
+	 * @map orgName = viewer.org.name
+	 */
+	abstract toDto(row: ExpenseRow, viewer: Viewer): ExpenseDto;
+}
+```
+
+A source path may start with a parameter name, and does so whenever a parameter has
+that name. Without one, the field is searched in every parameter; a field found in
+several is an error naming the places, so a `viewer.id` never slips in for a `row.id`
+unnoticed. `.` stands for one whole value and names none of several, so a rule such
+as `@map actor = toActor(viewer)` names the parameter instead. A method with several
+sources is never found by a field's types; it is called from your code, or named in
+a rule from another method with the same parameters. Flattening with
+`@map . = row.owner` works as with one source.
+
+An update method takes the target first and then any number of sources:
+`abstract update(target: Dto, row: Row, viewer: Viewer): void`.
+
+## Inverse mapping
+
+The way back from a DTO is usually the same renames read the other way. `@inverse`
+names a sibling mapping method on the same mapper and reuses its `@map` renames with
+the sides swapped:
+
+```ts
+/** @mapper */
+export abstract class ExpenseMapping {
+	/** @map amount = amountCents */
+	abstract toDto(source: ExpenseRow): ExpenseDto;
+
+	/** @inverse toDto */
+	abstract toRow(source: ExpenseDto): ExpenseRow;
+
+	toCents(amount: number): number {
+		return Math.round(amount * 100);
+	}
+	toAmount(cents: number): number {
+		return cents / 100;
+	}
+}
+```
+
+`toRow` gets `@map amountCents = amount` from its sibling. Converters are not
+mirrored: a converter runs one way, so the field finds the one for the way back by
+its types, or you name it. Only renames are inherited; a constant, a nested path, a
+flattening, a default or an ignore says something about one direction only and stays
+where it was written. A rule the inverse method writes itself wins over an inherited
+one, and the method still has to cover every target, with errors reported on the
+`@inverse` line when an inherited rename does not fit. Value mapping methods mirror
+their values the same way: `@map Done = COMPLETED` on `toStatus` gives
+`@map COMPLETED = Done` to an `@inverse toStatus` method.
+
 ## Planned
 
 The grammar below is decided but not implemented. It is listed so that today's
 rules are written in a way that stays valid.
 
-- **Update mapping.** A mapping method with two parameters, target first, that returns
-  `void` fills an existing object instead of creating one:
-  `abstract update(target: SensorDto, source: SensorRow): void;`
-- **Inverse mapping.** `@inverse toDto` on a mapping method derives its rules from
-  the named method with the sides swapped. The tag is reserved and reported as not
-  supported yet.
 - **Nested target paths.** `@map address.city = city` fills a nested target. It is
   reported as not supported yet; source paths such as `address.city` already work.
+- **Updating lists.** An update method between two arrays is reported as not
+  supported yet.

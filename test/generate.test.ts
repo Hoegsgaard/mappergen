@@ -228,7 +228,7 @@ test('rejects malformed rules and misspelled field references', (t) => {
 		['name = a.b.c(sensorName)', /Expected @map target = source/],
 		['target=name source=sensorName', /Expected @map target = source/],
 		['Name = sensorName', /Unknown target field 'Name'/],
-		['name = sensorNAME', /source field 'sensorNAME' is missing/],
+		['name = sensorNAME', /Source path 'sensorNAME' is missing: .* has no field 'sensorNAME'/],
 	] as const) {
 		writeFileSync(
 			f.source,
@@ -2598,16 +2598,6 @@ export abstract class Mapper {
 		expected: /Unknown tag '@mappr'\. Did you mean '@mapper'\?/,
 	},
 	{
-		name: 'reserves @inverse',
-		mapper: `/** @mapper */
-export abstract class Mapper {
-  abstract toDto(source: { id: string }): { id: string };
-  /** @inverse toDto */
-  abstract toRow(source: { id: string }): { id: string };
-}`,
-		expected: /@inverse is reserved for inverse mappings and not supported yet/,
-	},
-	{
 		name: 'rejects nested target paths for now',
 		mapper: `/** @mapper */
 export abstract class Mapper {
@@ -3385,5 +3375,586 @@ export abstract class Mapper {
 			name: 'Ada',
 			roles: [{ role: 'ADMIN', orgId: 'o1' }],
 		},
+	);
+});
+
+const CRUD = `export interface UserRow { id: string; firstName: string; email: string; createdAt: Date; nickname?: string }
+export interface UserDto { id: string; name: string; email: string; createdAt: string; nickname?: string }`;
+
+test('updates an existing target in place', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${CRUD}
+/** @mapper */
+export abstract class Mapper {
+  /** @map name = firstName */
+  abstract update(target: UserDto, source: UserRow): void;
+  toIso(value: Date): string { return value.toISOString(); }
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+	const createdAt = new Date('2024-01-02T03:04:05.000Z');
+
+	// Act
+	const mapper = await execute(f);
+	const dto: Record<string, unknown> = {
+		id: 'old',
+		name: 'Old',
+		email: 'old@x',
+		createdAt: '',
+		nickname: 'ada',
+	};
+	const result = mapper.update(dto, { id: 'u1', firstName: 'Ada', email: 'ada@x', createdAt });
+
+	// Assert
+	assert.equal(result, undefined);
+	assert.match(code, /update\(target: UserDto, source: UserRow\): void/);
+	assert.doesNotMatch(code, /new |return target/);
+	assert.deepEqual(dto, {
+		id: 'u1',
+		name: 'Ada',
+		email: 'ada@x',
+		createdAt: '2024-01-02T03:04:05.000Z',
+	});
+	mapper.update(dto, { id: 'u1', firstName: 'Ada', email: 'ada@x', createdAt, nickname: 'ada' });
+	assert.equal((dto as Record<string, unknown>).nickname, 'ada');
+});
+
+test('updates a class instance and leaves ignored and hidden fields alone', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`export class UserEntity {
+  id = '';
+  name = '';
+  version = 0;
+  private touched = 0;
+  touch(): void { this.touched++; }
+}
+/** @mapper */
+export abstract class Mapper {
+  /** @ignore version */
+  abstract update(target: UserEntity, source: { id: string; name: string }): void;
+}`,
+	);
+
+	// Act
+	const module = await executeFile(f, 'Mapper.js');
+	const mapper = new module.Mapper();
+	const entity = new module.UserEntity();
+	entity.version = 3;
+	mapper.update(entity, { id: 'u1', name: 'Ada' });
+
+	// Assert
+	assert.ok(entity instanceof module.UserEntity);
+	assert.equal(entity.id, 'u1');
+	assert.equal(entity.name, 'Ada');
+	assert.equal(entity.version, 3);
+});
+
+test('an update method still needs every target to be covered unless it is ignored', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`/** @mapper */
+export abstract class Mapper {
+  abstract update(target: { id: string; name: string }, source: { id: string }): void;
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(() => generate(ts, f.project), /Unmapped target 'name'/);
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'a void method with one parameter',
+		mapper: `abstract update(source: { id: string }): void;`,
+		expected: /An update method takes the target first and then the source/,
+	},
+	{
+		name: 'a list update',
+		mapper: `abstract update(target: { id: string }[], source: { id: string }[]): void;`,
+		expected: /Update mapping of lists is not supported yet/,
+	},
+	{
+		name: 'a value update',
+		mapper: `abstract update(target: 'a' | 'b', source: 'A' | 'B'): void;`,
+		expected: /Values cannot be updated in place/,
+	},
+	{
+		name: 'an optional parameter',
+		mapper: `abstract toDto(source: { id: string }, viewer?: { id: string }): { id: string };`,
+		expected: /required typed parameters/,
+	},
+	{
+		name: "a source parameter called 'target' on a multi-source update",
+		mapper: `abstract update(target: { id: string; role: string }, source: { id: string }, target2: { role: string }): void;
+  abstract other(target: { id: string }, source: { id: string }, target: { role: string }): void;`,
+		expected: /'target' is the first parameter; rename the source/,
+	},
+] as const) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(
+			t,
+			`/** @mapper */
+export abstract class Mapper {
+  ${mapper}
+}`,
+		);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('an update method is never picked up as a converter for a field', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; owner: { id: string; name: string } }
+interface Dto { id: string; owner: { id: string } }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Dto;
+  abstract updateOwner(target: { id: string }, source: { id: string; name: string }): void;
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(() => generate(ts, f.project), /Unmapped target 'owner'.*nested object|owner/);
+});
+
+const MULTI = `export interface Row { id: string; name: string; orgId: string }
+export interface Viewer { id: string; role: 'admin' | 'user'; org: { id: string; name: string }; theme?: string }
+export interface Dto { id: string; name: string; role: 'admin' | 'user'; orgName: string; theme?: string }`;
+
+test('maps from several source parameters by name', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${MULTI}
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map id = row.id
+   * @map orgName = viewer.org.name
+   */
+  abstract toDto(row: Row, viewer: Viewer): Dto;
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+	const row = { id: 'r1', name: 'Ada', orgId: 'o1' };
+	const viewer = { id: 'v1', role: 'admin' as const, org: { id: 'o1', name: 'Acme' } };
+
+	// Assert
+	assert.match(code, /toDto\(row: Row, viewer: Viewer\): Dto/);
+	assert.doesNotMatch(code, /\bsource\b/);
+	assert.deepEqual(mapper.toDto(row, viewer), {
+		id: 'r1',
+		name: 'Ada',
+		role: 'admin',
+		orgName: 'Acme',
+	});
+	assert.deepEqual(mapper.toDto(row, { ...viewer, theme: 'dark' }).theme, 'dark');
+});
+
+test('a field found in several parameters must be named', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${MULTI}
+/** @mapper */
+export abstract class Mapper {
+  /** @map orgName = viewer.org.name */
+  abstract toDto(row: Row, viewer: Viewer): Dto;
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(
+		() => generate(ts, f.project),
+		/Field 'id' is found in several places: 'row\.id', 'viewer\.id'\. Name one with @map id = viewer\.id/,
+	);
+});
+
+test('a parameter name wins over a field of that name, and the whole parameter can be mapped', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; viewer: string }
+interface Viewer { id: string; name: string }
+interface Dto { id: string; label: string; actor: { name: string } }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map id = row.id
+   * @map label = row.viewer
+   * @map actor = toActor(viewer)
+   */
+  abstract toDto(row: Row, viewer: Viewer): Dto;
+  abstract toActor(source: Viewer): { name: string };
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ id: 'r1', viewer: 'shown' }, { id: 'v1', name: 'Ada' }), {
+		id: 'r1',
+		label: 'shown',
+		actor: { name: 'Ada' },
+	});
+});
+
+for (const { name, rules, expected } of [
+	{
+		name: 'a missing field across parameters',
+		rules: '@map id = row.id',
+		expected: /Unmapped target 'orgName': no parameter has a field 'orgName'/,
+	},
+	{
+		name: "'.' with several parameters",
+		rules: '@map id = row.id\n   * @map orgName = toName(.)',
+		expected: /With several source parameters, '\.' names none of them; write 'row' or 'viewer'/,
+	},
+	{
+		name: 'a wrong path inside a named parameter',
+		rules: '@map id = row.id\n   * @map orgName = viewer.org.title',
+		expected: /Source path 'viewer\.org\.title' is missing: .* has no field 'title'/,
+	},
+] as const) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(
+			t,
+			`${MULTI}
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * ${rules}
+   */
+  abstract toDto(row: Row, viewer: Viewer): Dto;
+  toName(value: { id: string; name: string }): string { return value.name; }
+}`,
+		);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('a method with several sources is never found by type for a field', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; owner: { id: string } }
+interface Dto { id: string; owner: { id: string; role: string } }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Dto;
+  abstract toOwner(owner: { id: string }, viewer: { role: string }): { id: string; role: string };
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(() => generate(ts, f.project), /owner/);
+});
+
+test('updates from several sources', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${MULTI}
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map id = row.id
+   * @map orgName = viewer.org.name
+   */
+  abstract update(target: Dto, row: Row, viewer: Viewer): void;
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+	const dto: Record<string, unknown> = {
+		id: '',
+		name: '',
+		role: 'user',
+		orgName: '',
+		theme: 'light',
+	};
+	mapper.update(
+		dto,
+		{ id: 'r1', name: 'Ada', orgId: 'o1' },
+		{ id: 'v1', role: 'admin', org: { id: 'o1', name: 'Acme' } },
+	);
+
+	// Assert
+	assert.match(code, /update\(target: Dto, row: Row, viewer: Viewer\): void/);
+	assert.deepEqual(dto, { id: 'r1', name: 'Ada', role: 'admin', orgName: 'Acme' });
+});
+
+const INVERSE = `export interface Row { id: string; firstName: string; createdAt: Date; status: 'ACTIVE' | 'ARCHIVED' }
+export interface Dto { id: string; name: string; createdAt: string; status: 'active' | 'archived' }`;
+
+test('an inverse method mirrors the renames of its sibling and finds converters the other way', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${INVERSE}
+/** @mapper */
+export abstract class Mapper {
+  /** @map name = firstName */
+  abstract toDto(source: Row): Dto;
+  /** @inverse toDto */
+  abstract toRow(source: Dto): Row;
+  /**
+   * @map active = ACTIVE
+   * @map archived = ARCHIVED
+   */
+  abstract toStatus(source: Row['status']): Dto['status'];
+  /** @inverse toStatus */
+  abstract fromStatus(source: Dto['status']): Row['status'];
+  toIso(value: Date): string { return value.toISOString(); }
+  toDate(value: string): Date { return new Date(value); }
+}`,
+	);
+	const createdAt = new Date('2024-01-02T03:04:05.000Z');
+
+	// Act
+	const mapper = await execute(f);
+	const dto = mapper.toDto({ id: 'u1', firstName: 'Ada', createdAt, status: 'ARCHIVED' });
+	const row = mapper.toRow(dto);
+
+	// Assert
+	assert.deepEqual(dto, {
+		id: 'u1',
+		name: 'Ada',
+		createdAt: '2024-01-02T03:04:05.000Z',
+		status: 'archived',
+	});
+	assert.deepEqual(row, { id: 'u1', firstName: 'Ada', createdAt, status: 'ARCHIVED' });
+	assert.equal(mapper.fromStatus('active'), 'ACTIVE');
+});
+
+test("an inverse method's own rules win over the mirrored ones", async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; firstName: string; legacyName: string }
+interface Dto { id: string; name: string }
+/** @mapper */
+export abstract class Mapper {
+  /** @map name = firstName */
+  abstract toDto(source: Row): Dto;
+  /**
+   * @inverse toDto
+   * @map firstName = name
+   * @map legacyName = name
+   */
+  abstract toRow(source: Dto): Row;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toRow({ id: 'u1', name: 'Ada' }), {
+		id: 'u1',
+		firstName: 'Ada',
+		legacyName: 'Ada',
+	});
+});
+
+test('an inverse mirrors renames only, not constants, paths, flattening or defaults', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; org: { name: string }; firstName: string }
+interface Dto { id: string; orgName: string; name: string; kind: string }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map orgName = org.name
+   * @map name = firstName
+   * @map kind = "user"
+   */
+  abstract toDto(source: Row): Dto;
+  /**
+   * @inverse toDto
+   * @map org = toOrg(orgName)
+   */
+  abstract toRow(source: Dto): Row;
+  toOrg(name: string): { name: string } { return { name }; }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toRow({ id: 'u1', orgName: 'Acme', name: 'Ada', kind: 'user' }), {
+		id: 'u1',
+		org: { name: 'Acme' },
+		firstName: 'Ada',
+	});
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'an unknown method',
+		mapper: `/** @inverse toDto */
+  abstract toRow(source: { id: string }): { id: string };`,
+		expected: /'toDto' is not a mapping method on Mapper/,
+	},
+	{
+		name: 'a converter',
+		mapper: `/** @inverse toDto */
+  abstract toRow(source: { id: string }): { id: string };
+  toDto(source: { id: string }): { id: string } { return source; }`,
+		expected: /'toDto' is not a mapping method on Mapper/,
+	},
+	{
+		name: 'itself',
+		mapper: `/** @inverse toRow */
+  abstract toRow(source: { id: string }): { id: string };`,
+		expected: /A method cannot be its own inverse/,
+	},
+	{
+		name: 'two inverses',
+		mapper: `abstract a(source: { id: string }): { id: string };
+  abstract b(source: { id: string }): { id: string };
+  /**
+   * @inverse a
+   * @inverse b
+   */
+  abstract toRow(source: { id: string }): { id: string };`,
+		expected: /Duplicate @inverse/,
+	},
+	{
+		name: 'a list method',
+		mapper: `abstract toDtos(source: { id: string }[]): { id: string }[];
+  /** @inverse toDtos */
+  abstract toRows(source: { id: string }[]): { id: string }[];`,
+		expected: /@inverse applies to object and value mapping methods, not list methods/,
+	},
+	{
+		name: 'bad syntax',
+		mapper: `/** @inverse toDto(x) */
+  abstract toRow(source: { id: string }): { id: string };`,
+		expected: /Expected @inverse method, naming a mapping method on this mapper/,
+	},
+] as const) {
+	test(`rejects @inverse naming ${name}`, (t) => {
+		// Arrange
+		const f = fixture(
+			t,
+			`/** @mapper */
+export abstract class Mapper {
+  ${mapper}
+}`,
+		);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('@ignore * leaves out every target that can do without a value', async (t) => {
+	// Arrange: the shape of a Prisma create input, where every column with a default is optional.
+	const f = fixture(
+		t,
+		`export class Entity { id = ''; name = ''; createdAt?: Date; private hidden = 0 }
+interface CreateInput { id?: string; name: string; email?: string; createdAt?: Date }
+/** @mapper */
+export abstract class Mapper {
+  /** @ignore * */
+  abstract toInput(source: { name: string }): CreateInput;
+  /** @ignore * */
+  abstract toEntity(source: { name: string }): Entity;
+}`,
+	);
+
+	// Act
+	const module = await executeFile(f, 'Mapper.js');
+	const mapper = new module.Mapper();
+
+	// Assert
+	assert.deepEqual(mapper.toInput({ name: 'Ada' }), { name: 'Ada' });
+	assert.deepEqual(
+		{ ...mapper.toEntity({ name: 'Ada' }) },
+		{ id: '', name: 'Ada', createdAt: undefined, hidden: 0 },
+	);
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'a required target',
+		mapper: `/** @ignore * */
+  abstract toDto(source: { id: string }): { id: string; name: string };`,
+		expected: /Unmapped target 'name': source field 'name' is missing/,
+	},
+	{
+		name: 'a duplicate',
+		mapper: `/**
+   * @ignore *
+   * @ignore *
+   */
+  abstract toDto(source: { id: string }): { id: string; name?: string };`,
+		expected: /Duplicate @ignore \*/,
+	},
+	{
+		name: 'a list method',
+		mapper: `/** @ignore * */
+  abstract toDtos(source: { id: string }[]): { id: string }[];`,
+		expected: /@ignore \* applies to object mapping methods/,
+	},
+] as const) {
+	test(`@ignore * still rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(
+			t,
+			`/** @mapper */
+export abstract class Mapper {
+  ${mapper}
+}`,
+		);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('flattens a nested object of one of several sources', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; owner: { name: string; email: string } }
+interface Viewer { locale: string }
+interface Dto { id: string; name: string; email: string; locale: string }
+/** @mapper */
+export abstract class Mapper {
+  /** @map . = row.owner */
+  abstract toDto(row: Row, viewer: Viewer): Dto;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(
+		mapper.toDto({ id: 'r1', owner: { name: 'Ada', email: 'ada@x' } }, { locale: 'da' }),
+		{ id: 'r1', name: 'Ada', email: 'ada@x', locale: 'da' },
 	);
 });
