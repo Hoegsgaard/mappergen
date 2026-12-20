@@ -24,7 +24,6 @@ export abstract class UserMapping {
 
 	/**
 	 * Refresh a model the request already holds, with the same rules as toOutput.
-	 * @inverse toOutput
 	 * @map orgId = organisation.id
 	 * @map orgName = organisation.name
 	 */

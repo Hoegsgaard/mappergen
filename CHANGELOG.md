@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (2026-12-20)
 
 The first stable release. Everything below is relative to 0.3.1.
 
