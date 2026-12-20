@@ -32,6 +32,13 @@ The first stable release. Everything below is relative to 0.3.1.
 - Rules without effect are errors: a rename to the same name, a flattening nothing
   reads from, an `@inverse` with nothing to mirror. A type pair nothing maps suggests
   the converter signature to write.
+- `npm run bench` times five shapes: a flat object, an update, collections, a nested
+  target and a union source. A property-based test generates random shapes and checks
+  the result against the documented null and undefined rules under both
+  `exactOptionalPropertyTypes` settings.
+- `Set`, `Map` and record values are mapped in loops through three small helpers
+  declared once per generated file, several times faster than the
+  `Array.from`/`Object.fromEntries` forms.
 - Conditional fields without new grammar: a method whose result is `undefined` or
   `null` leaves an optional target out, computed once, with or without
   `exactOptionalPropertyTypes`.
@@ -50,6 +57,12 @@ The first stable release. Everything below is relative to 0.3.1.
   times the generated code against a handwritten mapping of the same shape.
 
 ### Fixed
+
+- A `null` in an array or in a field mapped by a method is kept when the target allows
+  `null`, as it already was for a copied scalar; it no longer turns into `undefined` or
+  drops an optional target that declares `| null`.
+- A string constant with an escape JSON does not know, such as `"\q"`, is reported as a
+  rule error instead of crashing the build.
 
 - Ambient module declarations from the project's own `.d.ts` files are in scope.
 - Properties of mapped types, such as Prisma payloads, resolve without a declaration.

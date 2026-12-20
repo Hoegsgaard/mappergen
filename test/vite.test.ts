@@ -4,6 +4,7 @@ import {
 	mkdirSync,
 	symlinkSync,
 	mkdtempSync,
+	renameSync,
 	writeFileSync,
 	readFileSync,
 	readdirSync,
@@ -60,19 +61,53 @@ export const userMapping = getMapper(UserMapping);
 async function change(server: import('vite').ViteDevServer, file: string, content: string) {
 	await new Promise<void>((resolve, reject) => {
 		// Generous: the suite runs bundler and test-runner processes alongside this watcher.
-		const timeout = setTimeout(() => {
-			server.watcher.off('change', listener);
+		const deadline = setTimeout(() => {
+			stop();
 			reject(new Error(`Watcher did not observe ${file}`));
 		}, 20000);
+		// Under load the watcher may still be scanning the directory when the first write
+		// lands, and a write it has not seen the file before is no change to it. Write again
+		// until it reports one.
+		const again = setInterval(write, 2000);
+		function stop() {
+			clearTimeout(deadline);
+			clearInterval(again);
+			server.watcher.off('change', listener);
+		}
 		function listener(changed: string) {
 			if (changed !== file) return;
-			clearTimeout(timeout);
-			server.watcher.off('change', listener);
+			stop();
 			resolve();
 		}
+		function write() {
+			// One rename, not a truncate and a write: a polling watcher may look in between and
+			// hand the plugin a half-written file.
+			const temporary = `${file}.${process.pid}.tmp`;
+			writeFileSync(temporary, content);
+			renameSync(temporary, file);
+		}
 		server.watcher.on('change', listener);
-		writeFileSync(file, content);
+		write();
 	});
+}
+
+/** Load the module until the change has reached the plugin, within a deadline. */
+async function loadUntil(
+	server: import('vite').ViteDevServer,
+	file: string,
+	settled: (outcome: { module?: Record<string, any>; error?: unknown }) => boolean,
+): Promise<{ module?: Record<string, any>; error?: unknown }> {
+	const deadline = Date.now() + 10000;
+	for (;;) {
+		let outcome: { module?: Record<string, any>; error?: unknown };
+		try {
+			outcome = { module: await server.ssrLoadModule(file) };
+		} catch (error) {
+			outcome = { error };
+		}
+		if (settled(outcome) || Date.now() > deadline) return outcome;
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	}
 }
 
 test('Vite reloads a mapper when its type-only dependency changes, and blocks invalid mappings', async (t) => {
@@ -109,10 +144,14 @@ test('Vite reloads a mapper when its type-only dependency changes, and blocks in
 		f.model,
 		model.replace('Dto { id: string }', 'Dto { id: string; name: string }'),
 	);
-	const second = await server.ssrLoadModule(f.source);
+	const second = await loadUntil(
+		server,
+		f.source,
+		({ module }) => module !== undefined && 'name' in module.userMapping.toDto(row),
+	);
 
 	// Assert
-	assert.deepEqual(second.userMapping.toDto(row), { id: '1', name: 'Ada' });
+	assert.deepEqual(second.module?.userMapping.toDto(row), { id: '1', name: 'Ada' });
 
 	// Act
 	await change(
@@ -121,15 +160,21 @@ test('Vite reloads a mapper when its type-only dependency changes, and blocks in
 		model.replace('Dto { id: string }', 'Dto { id: string; missing: string }'),
 	);
 
+	const invalid = await loadUntil(server, f.source, ({ error }) => error !== undefined);
+
 	// Assert: invalid edits must not return the previously generated mapper.
-	await assert.rejects(server.ssrLoadModule(f.source), /Unmapped target 'missing'/);
+	assert.match(String(invalid.error), /Unmapped target 'missing'/);
 
 	// Act
 	await change(server, f.model, model);
-	const recovered = await server.ssrLoadModule(f.source);
+	const recovered = await loadUntil(
+		server,
+		f.source,
+		({ module }) => module !== undefined && !('name' in module.userMapping.toDto(row)),
+	);
 
 	// Assert: fixing the model restores a working mapper.
-	assert.deepEqual(recovered.userMapping.toDto(row), { id: '1' });
+	assert.deepEqual(recovered.module?.userMapping.toDto(row), { id: '1' });
 	assert.equal(readFileSync(f.source, 'utf8'), original);
 	assert.equal(
 		readdirSync(f.dir).some((name) => name.includes('generated')),

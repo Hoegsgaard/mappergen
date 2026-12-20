@@ -221,7 +221,6 @@ Some of these are deliberate design choices:
 
 Others are simply not supported yet, and may change:
 
-- Nested target paths such as `@map address.city = city`.
 - Tuples with optional or rest elements, and tuples as the whole source or target.
 - TypeScript `enum` declarations in value mappings and as union discriminants.
 - TypeScript project references.

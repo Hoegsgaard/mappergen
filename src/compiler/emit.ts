@@ -12,7 +12,33 @@ import {
 	type MethodPlan,
 } from './model.js';
 
-const KEY = '__mappergenKey';
+/**
+ * Loops over a Set, Map or record, declared once per generated file when used. They are
+ * several times faster than `Array.from` and `Object.fromEntries`, and typed so the file's
+ * own typecheck still sees what each element becomes.
+ */
+const HELPERS = {
+	set: `function __mappergenSet<I, O>(input: ReadonlySet<I>, map: (item: I) => O): Set<O> {
+  const out = new Set<O>();
+  for (const item of input) out.add(map(item));
+  return out;
+}`,
+	map: `function __mappergenMap<K, I, O>(input: ReadonlyMap<K, I>, map: (item: I) => O): Map<K, O> {
+  const out = new Map<K, O>();
+  for (const [key, item] of input) out.set(key, map(item));
+  return out;
+}`,
+	record: `function __mappergenRecord<T extends object, O>(input: T, map: (item: T[keyof T]) => O): { [key: string]: O } {
+  const out: { [key: string]: O } = {};
+  const items = input as unknown as { [key: string]: T[keyof T] };
+  for (const key of Object.keys(input)) out[key] = map(items[key]!);
+  return out;
+}`,
+};
+type Helper = keyof typeof HELPERS;
+
+/** The helpers the file being emitted calls. */
+let helpersUsed = new Set<Helper>();
 
 function printCopy(of: CollectionKind, argument: string): string {
 	switch (of) {
@@ -28,16 +54,10 @@ function printCopy(of: CollectionKind, argument: string): string {
 }
 
 function printMap(of: CollectionKind, argument: string, item: string, body: string): string {
-	switch (of) {
-		case 'array':
-			return `${argument}.map((${item}) => ${body})`;
-		case 'set':
-			return `new Set(Array.from(${argument}, (${item}) => ${body}))`;
-		case 'map':
-			return `new Map(Array.from(${argument}, ([${KEY}, ${item}]) => [${KEY}, ${body}]))`;
-		case 'record':
-			return `Object.fromEntries(Object.entries(${argument}).map(([${KEY}, ${item}]) => [${KEY}, ${body}]))`;
-	}
+	if (of === 'array') return `${argument}.map((${item}) => ${body})`;
+	helpersUsed.add(of);
+	const helper = { set: '__mappergenSet', map: '__mappergenMap', record: '__mappergenRecord' }[of];
+	return `${helper}(${argument}, (${item}) => ${body})`;
 }
 
 interface SourceEdit {
@@ -71,7 +91,7 @@ export function printExpr(expr: Expr): string {
 		case 'object':
 			return `{ ${expr.fields.map((field) => printProperty(field).trim()).join(' ')} }`;
 		case 'coalesce':
-			return `${printExpr(expr.argument)} ?? ${expr.fallback}`;
+			return `${printExpr(expr.argument)} ?? ${printExpr(expr.fallback)}`;
 		case 'ifPresent':
 			return `${printExpr(expr.test)} != null ? ${printExpr(expr.then)} : ${printExpr(expr.otherwise)}`;
 		case 'ifAbsent':
@@ -177,6 +197,7 @@ function printBody(method: MethodPlan): string {
 /** Apply a file's plan to a copy of its source; the handwritten file stays untouched. */
 export function emitFile(plan: FilePlan): GeneratedMapper {
 	const edits: SourceEdit[] = [];
+	helpersUsed = new Set();
 	for (const mapper of plan.mappers) {
 		for (const method of mapper.methods) {
 			edits.push({
@@ -190,6 +211,11 @@ export function emitFile(plan: FilePlan): GeneratedMapper {
 			end: mapper.end,
 			text: `\nObject.defineProperty(${mapper.name}, Symbol.for('mappergen/generated'), { value: true });\n`,
 		});
+	}
+
+	if (helpersUsed.size) {
+		const declarations = [...helpersUsed].map((helper) => HELPERS[helper]).join('\n');
+		edits.push({ start: plan.text.length, end: plan.text.length, text: `\n${declarations}\n` });
 	}
 
 	for (const { alias, specifier, binding } of plan.imports) {

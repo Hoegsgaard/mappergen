@@ -480,22 +480,35 @@ export function analyze(
 		input: TypeScript.Type;
 	}
 
-	// Optional targets are omitted rather than assigned, so the result does not
-	// depend on exactOptionalPropertyTypes; a required key cannot be omitted.
+	/**
+	 * What an empty source value becomes: it passes through when the target takes it, a `null`
+	 * the target lacks becomes `undefined` and the other way round, and an optional target is
+	 * left out for `undefined` and absence, and for `null` unless it allows `null`. Omitting
+	 * rather than assigning `undefined` keeps the result the same with and without
+	 * exactOptionalPropertyTypes.
+	 */
 	function liftEmpty(
 		site: Site,
 		outcome: Outcome,
 		present: Guard,
-		build: (fallback: string) => Expr,
+		build: (fallback: Expr) => Expr,
 		reason: string,
 	): void {
+		const literal = (text: string): Expr => ({ kind: 'literal', text });
+		const targetNull = types.hasFlag(site.targetType, ts.TypeFlags.Null);
+		const targetUndefined = types.hasFlag(site.targetType, ts.TypeFlags.Undefined);
+		const keepNull = targetNull && types.hasFlag(site.readType, ts.TypeFlags.Null);
 		if (site.defaultValue !== undefined) {
-			outcome.expression = build(site.defaultValue);
+			outcome.expression = build(literal(site.defaultValue));
 			outcome.usedDefault = true;
-		} else if (site.targetOptional) outcome.guard = present;
-		else if (types.hasFlag(site.targetType, ts.TypeFlags.Undefined))
-			outcome.expression = build('undefined');
-		else if (types.hasFlag(site.targetType, ts.TypeFlags.Null)) outcome.expression = build('null');
+		} else if (site.targetOptional) {
+			if (keepNull) {
+				outcome.expression = build(literal('null'));
+				outcome.guard = { kind: 'defined', argument: site.access };
+			} else outcome.guard = present;
+		} else if (targetUndefined && targetNull) outcome.expression = build(site.access);
+		else if (targetUndefined) outcome.expression = build(literal('undefined'));
+		else if (targetNull) outcome.expression = build(literal('null'));
 		else
 			fail(
 				site.method,
@@ -505,11 +518,11 @@ export function analyze(
 
 	const whenPresent =
 		(site: Site, call: Expr) =>
-		(fallback: string): Expr => ({
+		(fallback: Expr): Expr => ({
 			kind: 'ifPresent',
 			test: site.access,
 			then: call,
-			otherwise: { kind: 'literal', text: fallback },
+			otherwise: fallback,
 		});
 
 	/** `any` and `unknown` say nothing about the value, so only a parameter declared for that takes them. */
@@ -757,7 +770,10 @@ export function analyze(
 				`A list mapping method maps a collection to one of the same kind; received ${describe(source)} and ${describe(target)}.`,
 			);
 		if (types.isUnsupportedType(from.element) || types.isUnsupportedType(to.element)) {
-			fail(method, 'List elements have an unsupported type.');
+			fail(
+				method,
+				`Method '${method.name.getText()}': elements of ${describe(source)} or ${describe(target)} are any, unknown, never or a type parameter, which say nothing to map by. Declare them, or map the list with a converter.`,
+			);
 		}
 
 		const site: Site = {
@@ -1084,7 +1100,10 @@ export function analyze(
 		const name = [...scope.prefix, property.name].join('.');
 		const targetType = types.getSymbolType(property);
 		if (types.isUnsupportedType(targetType))
-			fail(method, `Target '${name}' has an unsupported type.`);
+			fail(
+				method,
+				`Target '${name}' is ${describe(targetType)}, which says nothing to map by. Declare a concrete type, or map it with a converter.`,
+			);
 
 		const map = rules?.map;
 		// An error about a written rule points at the rule; the rest point at the method.
@@ -1143,7 +1162,10 @@ export function analyze(
 		// An `any` or `unknown` source can still go through a method declared to take `unknown`.
 		const opaque = types.isOpaque(sourceType);
 		if (types.isUnsupportedType(sourceType) && !opaque)
-			fail(method, `Source ${what} has an unsupported type.`);
+			fail(
+				method,
+				`Source ${what} is ${describe(sourceType)}, which says nothing to map by. Declare a concrete type, or map it with a converter.`,
+			);
 
 		const sourceOptional =
 			fieldPath.length === 1 && Boolean(symbol && symbol.flags & ts.SymbolFlags.Optional);
@@ -1219,7 +1241,7 @@ export function analyze(
 						outcome.expression = {
 							kind: 'coalesce',
 							argument: access,
-							fallback: site.defaultValue,
+							fallback: { kind: 'literal', text: site.defaultValue },
 						};
 						outcome.usedDefault = true;
 					} else {
@@ -1448,7 +1470,11 @@ export function analyze(
 			source.isUnion() &&
 			source.types.every((member) => member.flags & ts.TypeFlags.Object)
 		) {
-			if (update) fail(method, 'Update mapping from a union source is not supported yet.');
+			if (update)
+				fail(
+					method,
+					'An update from a union source is not supported; return the result instead, as toDto(source: Shape): ShapeDto.',
+				);
 			return { kind: 'switch', ...range, ...planSwitch(method, source, target, mapperClass, file) };
 		}
 
@@ -1469,7 +1495,11 @@ export function analyze(
 			? Boolean(target.symbol?.flags & ts.SymbolFlags.Class)
 			: constructor !== undefined;
 		const properties = targets.targetFields(target, method, isClass);
-		if (!properties.length) fail(method, 'Empty targets are unsupported.');
+		if (!properties.length)
+			fail(
+				method,
+				`${describe(target)} has no fields to map; a target needs at least one public data field.`,
+			);
 		const constructorParameters = constructor?.parameters ?? [];
 		const byConstructor = new Set(constructorParameters.map((parameter) => parameter.name));
 		if (isClass)

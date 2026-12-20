@@ -49,7 +49,7 @@ export type Expr =
 	| { kind: 'tuple'; elements: Expr[] }
 	/** A nested target built from rules on its fields; in an update, one that is already there is filled in place. */
 	| { kind: 'object'; fields: FieldPlan[]; update?: boolean }
-	| { kind: 'coalesce'; argument: Expr; fallback: string }
+	| { kind: 'coalesce'; argument: Expr; fallback: Expr }
 	| { kind: 'ifPresent'; test: Expr; then: Expr; otherwise: Expr }
 	| { kind: 'ifAbsent'; test: Expr; then: Expr; otherwise: Expr };
 

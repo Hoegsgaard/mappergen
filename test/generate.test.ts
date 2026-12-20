@@ -400,7 +400,7 @@ export abstract class Mapper { abstract toDto(source: { id: string | null }): { 
 	);
 
 	// Act & Assert
-	assert.throws(() => generate(ts, f.project), /strictNullChecks \(or strict\) must be enabled/);
+	assert.throws(() => generate(ts, f.project), /has strictNullChecks off/);
 });
 
 test('reports when the selected project contains no mapper classes', (t) => {
@@ -440,7 +440,7 @@ for (const { name, source, target, expected } of [
 		name: 'any target fields cannot bypass type safety',
 		source: '{ id: string }',
 		target: '{ id: any }',
-		expected: /Target 'id' has an unsupported type/,
+		expected: /Target 'id' is any, which says nothing to map by/,
 	},
 ]) {
 	test(name, (t) => {
@@ -4287,7 +4287,7 @@ for (const { name, mapper, expected } of [
 	{
 		name: 'an update from a union source',
 		mapper: `abstract update(target: CircleDto, source: Shape): void;`,
-		expected: /Update mapping from a union source is not supported yet/,
+		expected: /An update from a union source is not supported; return the result instead/,
 	},
 ] as const) {
 	test(`rejects ${name}`, (t) => {
@@ -5116,3 +5116,46 @@ for (const [name, options] of Object.entries({
 		);
 	});
 }
+
+test('Set, Map and record values are mapped in loops through helpers declared once per file', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface UserRow { id: string; secret: string }
+interface UserDto { id: string }
+interface Row { ids: Set<string>; users: Record<string, UserRow>; byId: Map<number, UserRow>; counts: { [key: number]: number } }
+interface Dto { ids: Set<string>; users: Record<string, UserDto>; byId: Map<number, UserDto>; counts: { [key: number]: number } }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Dto;
+  abstract toOther(source: { users: Record<string, UserRow> }): { users: Record<string, UserDto> };
+  abstract toUser(source: UserRow): UserDto;
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+	const user = { id: 'u1', secret: 'x' };
+	const dto = mapper.toDto({
+		ids: new Set(['a']),
+		users: { ada: user },
+		byId: new Map([[1, user]]),
+		counts: { 1: 2 },
+	});
+
+	// Assert
+	assert.match(
+		code,
+		/__mappergenRecord\(source\["users"\], \(__mappergenItem0\) => this\.toUser\(__mappergenItem0\)\)/,
+	);
+	assert.match(code, /__mappergenMap\(source\["byId"\], /);
+	assert.equal(code.match(/function __mappergenRecord/g)?.length, 1);
+	assert.doesNotMatch(code, /__mappergenSet\(|Array\.from|Object\.fromEntries/);
+	assert.deepEqual(dto, {
+		ids: new Set(['a']),
+		users: { ada: { id: 'u1' } },
+		byId: new Map([[1, { id: 'u1' }]]),
+		counts: { 1: 2 },
+	});
+});

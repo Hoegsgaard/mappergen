@@ -341,3 +341,31 @@ export abstract class Mapper {
 	assert.equal(e.textAt(inRules[0]!.textSpan), 'city');
 	assert.equal(e.textAt({ start: inRules[0]!.textSpan.start - 8, length: 8 }), 'address.');
 });
+
+test('a very long rule line is analyzed and completed without a noticeable pause', (t) => {
+	// Arrange
+	const long = 'a'.repeat(20_000);
+	const e = editor(
+		t,
+		`import type { SensorRow, SensorDto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map name = ${long}
+   * @map city = address.
+   */
+  abstract toDto(source: SensorRow): SensorDto;
+}`,
+	);
+
+	// Act
+	const start = process.hrtime.bigint();
+	const diagnostics = e.plugin.getSemanticDiagnostics(e.source);
+	const completions = e.plugin.getCompletionsAtPosition(e.source, e.after('address.'), undefined);
+	const elapsed = Number(process.hrtime.bigint() - start) / 1e6;
+
+	// Assert
+	assert.ok(diagnostics.length > 0);
+	assert.ok(completions?.entries.some((entry) => entry.name === 'city'));
+	assert.ok(elapsed < 3000, `took ${elapsed.toFixed(0)} ms`);
+});

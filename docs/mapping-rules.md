@@ -314,8 +314,7 @@ converters stay with their own.
 A mapping method's parameter cannot be nullable, so MapperGen bridges the empty case
 at the call site: `null`, `undefined` and absent values never reach the method, and
 the target decides what appears instead, following the table under
-[Null and undefined](#null-and-undefined). One difference from a direct copy: an
-optional target mapped by a method is omitted even when it also allows `null`.
+[Null and undefined](#null-and-undefined), exactly as a copied field does.
 
 ## Nested targets
 
@@ -452,9 +451,11 @@ optional source fills a `string | null` target. The target type decides the resu
 | `field: string \| null`      | `null`.                                                               |
 | `field?: string \| null`     | `null` stays `null`; only an absent or `undefined` source is omitted. |
 
+A target that allows both `null` and `undefined` gets the empty value as it was.
 Optional targets are omitted rather than assigned `undefined`, so the result is the
 same with and without `exactOptionalPropertyTypes`. Falsy values are preserved:
-`0`, `''`, `false` and `0n` are values, not absence.
+`0`, `''`, `false` and `0n` are values, not absence. These rules hold for copied
+fields, collections and fields mapped by a method alike.
 
 A target that allows neither `null`, `undefined` nor absence still fails the build:
 `string | null` into `string` has nowhere to put the missing case. Bridging also

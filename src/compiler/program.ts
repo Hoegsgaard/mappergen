@@ -100,9 +100,14 @@ export function loadProject(
 		);
 	}
 	if (!(parsed.options.strictNullChecks ?? parsed.options.strict)) {
-		throw new Error('strictNullChecks (or strict) must be enabled.');
+		throw new Error(
+			`${project} has strictNullChecks off. MapperGen tells null and undefined apart, so enable strictNullChecks or strict.`,
+		);
 	}
-	if (parsed.projectReferences?.length) throw new Error('Project references are not supported.');
+	if (parsed.projectReferences?.length)
+		throw new Error(
+			`${project} uses project references, which MapperGen does not follow. Point it at the tsconfig that includes your source files.`,
+		);
 
 	// Only files that can hold a mapper become roots; whatever they import follows. A text
 	// scan is far cheaper than parsing, and a false hit costs no more than parsing one file.

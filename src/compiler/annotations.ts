@@ -29,7 +29,15 @@ function path(text: string): string[] {
 
 /** A literal as JavaScript source: strings are normalized to double quotes. */
 function literal(text: string): string {
-	if (text.startsWith('"')) return JSON.stringify(JSON.parse(text));
+	if (text.startsWith('"')) {
+		try {
+			return JSON.stringify(JSON.parse(text));
+		} catch {
+			throw new Error(
+				`${text} is not a valid string: only JSON escapes such as \\n and \\" are allowed.`,
+			);
+		}
+	}
 	if (text.startsWith("'")) return JSON.stringify(text.slice(1, -1).replace(/\\(['\\])/g, '$1'));
 	return text;
 }
