@@ -20,7 +20,7 @@ import { mapperGen } from '../dist/vite.js';
 const runtime = fileURLToPath(new URL('../dist/runtime.js', import.meta.url));
 
 function fixture(t: TestContext) {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mappergen-vite-')));
+	const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'mappergen-vite-')));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	mkdirSync(join(dir, 'node_modules'));
 	symlinkSync(dirname(dirname(runtime)), join(dir, 'node_modules/mappergen'), 'junction');
@@ -318,7 +318,7 @@ test('later plugins receive and preserve the generated mapper implementation', a
 
 test('browser bundles execute the public runtime without loading compiler or Vite dependencies', async (t) => {
 	// Arrange
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mappergen-browser-')));
+	const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'mappergen-browser-')));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	mkdirSync(join(dir, 'node_modules'));
 	symlinkSync(dirname(dirname(runtime)), join(dir, 'node_modules/mappergen'), 'junction');

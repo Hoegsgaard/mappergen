@@ -59,7 +59,9 @@ function editor(t: TestContext, mapper: string, models = MODELS) {
 	const text = () => readFileSync(f.source, 'utf8');
 	return {
 		...f,
-		modelsFile,
+		// TypeScript reports file names with forward slashes, on Windows too.
+		source: f.source.replaceAll('\\', '/'),
+		modelsFile: modelsFile.replaceAll('\\', '/'),
 		plugin,
 		logged,
 		edit(next: string) {

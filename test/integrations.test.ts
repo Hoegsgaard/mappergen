@@ -57,7 +57,7 @@ interface ProjectOptions {
 
 /** A temporary project that resolves mappergen and the named packages, removed when the test ends. */
 function project(t: TestContext, options: ProjectOptions) {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mappergen-integration-')));
+	const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'mappergen-integration-')));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
 	mkdirSync(join(dir, 'node_modules'));
 	symlinkSync(packageRoot, join(dir, 'node_modules/mappergen'), 'junction');
@@ -92,6 +92,15 @@ function project(t: TestContext, options: ProjectOptions) {
 	}
 	return { dir, tsconfig };
 }
+
+// Node strips types on its own from 22.18 and 23.6; older versions need the flag.
+const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number) as [number, number];
+const stripTypesFlag =
+	nodeMajor > 23 || (nodeMajor === 23 && nodeMinor >= 6) || (nodeMajor === 22 && nodeMinor >= 18)
+		? []
+		: ['--experimental-strip-types'];
+
+const posix = (path: string) => path.replaceAll('\\', '/');
 
 const run = (file: string, args: string[], cwd: string, env: Record<string, string> = {}) =>
 	execFileSync(file, args, {
@@ -354,9 +363,21 @@ console.log(JSON.stringify(userMapping.toDto({ id: '1', name: 'Ada', secret: 'hi
 	});
 
 	// Act
-	const fromEsm = run(process.execPath, ['--import', 'mappergen/register', 'main.ts'], esm.dir);
-	const fromCjs = run(process.execPath, ['--import', 'mappergen/register', 'main.ts'], cjs.dir);
-	const preloaded = run(process.execPath, ['-r', 'mappergen/register', 'main.ts'], cjs.dir);
+	const fromEsm = run(
+		process.execPath,
+		[...stripTypesFlag, '--import', 'mappergen/register', 'main.ts'],
+		esm.dir,
+	);
+	const fromCjs = run(
+		process.execPath,
+		[...stripTypesFlag, '--import', 'mappergen/register', 'main.ts'],
+		cjs.dir,
+	);
+	const preloaded = run(
+		process.execPath,
+		[...stripTypesFlag, '-r', 'mappergen/register', 'main.ts'],
+		cjs.dir,
+	);
 
 	// Assert
 	assert.deepEqual(JSON.parse(fromEsm), EXPECTED);
@@ -424,7 +445,7 @@ try { mapping.second({ reading: 'x' }); } catch (error) { console.log((error as 
 	// Act
 	const stack = run(
 		process.execPath,
-		['--enable-source-maps', '--import', 'mappergen/register', 'main.ts'],
+		[...stripTypesFlag, '--enable-source-maps', '--import', 'mappergen/register', 'main.ts'],
 		p.dir,
 	);
 
@@ -439,7 +460,12 @@ try { mapping.second({ reading: 'x' }); } catch (error) { console.log((error as 
 
 	// Act & Assert
 	assert.throws(
-		() => run(process.execPath, ['--import', 'mappergen/register', 'main.ts'], p.dir),
+		() =>
+			run(
+				process.execPath,
+				[...stripTypesFlag, '--import', 'mappergen/register', 'main.ts'],
+				p.dir,
+			),
 		(error: { stderr?: string }) => /Unmapped target 'missing'/.test(error.stderr ?? ''),
 	);
 });
@@ -509,8 +535,9 @@ test('a generator picks up model changes between generations and reports what it
 	assert.match(first, /target\["name"\]|"name": source\["name"\]/);
 	assert.doesNotMatch(second, /"name"/);
 	assert.equal(second, third);
-	assert.ok(generator.dependencies.has(join(p.dir, 'models.ts')));
-	assert.ok(generator.dependencies.has(file));
+	const dependencies = new Set([...generator.dependencies].map(posix));
+	assert.ok(dependencies.has(posix(join(p.dir, 'models.ts'))));
+	assert.ok(dependencies.has(posix(file)));
 	assert.equal(generator.options.strict, true);
 });
 

@@ -186,9 +186,9 @@ export const klass: MapperClass<Mapping> = Mapping;
 			`const assert = require('node:assert/strict');
 const runtime = require('mappergen');
 assert.equal(typeof runtime.getMapper, 'function');
-assert.match(require.resolve('mappergen'), /dist[\\/]cjs[\\/]runtime\.js$/);
-assert.match(require.resolve('mappergen/register'), /dist[\\/]register\.cjs$/);
-assert.match(require.resolve('mappergen/language-service'), /dist[\\/]cjs[\\/]language-service\.cjs$/);
+assert.match(require.resolve('mappergen'), /dist[\\\\/]cjs[\\\\/]runtime\.js$/);
+assert.match(require.resolve('mappergen/register'), /dist[\\\\/]register\.cjs$/);
+assert.match(require.resolve('mappergen/language-service'), /dist[\\\\/]cjs[\\\\/]language-service\.cjs$/);
 assert.equal(typeof require('mappergen/language-service'), 'function');
 `,
 		);
