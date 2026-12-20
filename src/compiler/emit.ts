@@ -107,6 +107,12 @@ function printBody(method: MethodPlan): string {
 		return `    return ({ ${entries} } as const)[source];`;
 	}
 
+	// A method result that decides whether the field appears is computed once.
+	const bindings = method.fields
+		.filter((field) => field.bind)
+		.map((field) => `    const ${field.bind!.name} = ${printExpr(field.bind!.value)};\n`)
+		.join('');
+
 	if (method.update) {
 		// The target ends up as a fresh mapping would leave it: a field a fresh mapping omits is removed.
 		const assignments = method.fields.map(({ target, expression, guard }) => {
@@ -116,7 +122,7 @@ function printBody(method: MethodPlan): string {
 				? `    if (${printGuard(guard)}) { ${assignment} } else { delete target[${key}]; }`
 				: `    ${assignment}`;
 		});
-		return assignments.join('\n');
+		return bindings + assignments.join('\n');
 	}
 
 	if (method.construct) {
@@ -125,7 +131,7 @@ function printBody(method: MethodPlan): string {
 			return guard ? `    if (${printGuard(guard)}) { ${assignment} }` : `    ${assignment}`;
 		});
 		const args = (method.args ?? []).map(printArgument).join(', ');
-		return `    const target = new ${method.construct}(${args});\n${assignments.join('\n')}\n    return target;`;
+		return `${bindings}    const target = new ${method.construct}(${args});\n${assignments.join('\n')}\n    return target;`;
 	}
 
 	const properties = method.fields.map(({ target, expression, guard }) =>
@@ -133,7 +139,7 @@ function printBody(method: MethodPlan): string {
 			? `      ...(${printGuard(guard)} ? { ${JSON.stringify(target)}: ${printExpr(expression)} } : {}),`
 			: `      ${JSON.stringify(target)}: ${printExpr(expression)},`,
 	);
-	return `    return {\n${properties.join('\n')}\n    };`;
+	return `${bindings}    return {\n${properties.join('\n')}\n    };`;
 }
 
 /** Apply a file's plan to a copy of its source; the handwritten file stays untouched. */

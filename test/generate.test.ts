@@ -44,7 +44,7 @@ export abstract class Mapper {
 	const result = mapper.toDto(source);
 
 	// Assert
-	assert.deepEqual(result, { id: '1', name: 'outdoor', reading: 12.5, description: undefined });
+	assert.deepEqual(result, { id: '1', name: 'outdoor', reading: 12.5 });
 });
 
 for (const { name, signature, expected } of [
@@ -944,14 +944,17 @@ export abstract class Mapper {
 	assert.deepEqual(mapper.toDto({ remark: null }), { remark: undefined });
 });
 
-test('a converter overrides lifting and assigns its result as-is', async (t) => {
+test('a converter that accepts the empty value decides: undefined leaves an optional target out and fills a | undefined one', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
 		`/** @mapper */
 export abstract class Mapper {
-  /** @map remark = toUndefined(remark) */
-  abstract toDto(source: { remark: string | null }): { remark?: string };
+  /**
+   * @map remark = toUndefined(remark)
+   * @map note = toUndefined(remark)
+   */
+  abstract toDto(source: { remark: string | null }): { remark?: string; note: string | undefined };
   protected toUndefined(value: string | null): string | undefined { return value ?? undefined; }
 }`,
 	);
@@ -960,7 +963,8 @@ export abstract class Mapper {
 	const mapper = await execute(f);
 
 	// Assert
-	assert.deepEqual(mapper.toDto({ remark: null }), { remark: undefined });
+	assert.deepEqual(mapper.toDto({ remark: null }), { note: undefined });
+	assert.deepEqual(mapper.toDto({ remark: 'x' }), { remark: 'x', note: 'x' });
 });
 
 for (const { name, source, target, expected } of [
@@ -4418,4 +4422,86 @@ export abstract class Mapper {
 
 	// Assert
 	assert.deepEqual(mapper.toDto({ id: '1', secret: 'x' }), { id: '1' });
+});
+
+for (const exactOptionalPropertyTypes of [false, true]) {
+	const eopt = `EOPT=${exactOptionalPropertyTypes}`;
+
+	test(`a converter that returns undefined leaves an optional target out (${eopt})`, async (t) => {
+		// Arrange: the condition lives in the converter, which sees the whole source.
+		const f = fixture(
+			t,
+			`interface Pet { name: string }
+interface Row { id: string; hasPet: boolean; petName: string; pet: Pet | null; nick: string | null }
+interface Dto { id: string; petName?: string; petLabel?: string; nick?: string; always: string | undefined }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map petName = petNameOf(.)
+   * @map petLabel = labelOf(pet)
+   * @map always = petNameOf(.)
+   */
+  abstract toDto(source: Row): Dto;
+  /**
+   * @map petName = petNameOf(.)
+   * @map petLabel = labelOf(pet)
+   * @map always = petNameOf(.)
+   */
+  abstract update(target: Dto, source: Row): void;
+  petNameOf(source: Row): string | undefined { return source.hasPet ? source.petName : undefined; }
+  labelOf(pet: Pet): string | undefined { return pet.name ? \`pet \${pet.name}\` : undefined; }
+}`,
+			{ exactOptionalPropertyTypes },
+		);
+		const code = generate(ts, f.project).get(f.source) ?? '';
+
+		// Act
+		const mapper = await execute(f);
+		const without = mapper.toDto({ id: '1', hasPet: false, petName: '', pet: null, nick: '  ' });
+		const withPet = mapper.toDto({
+			id: '1',
+			hasPet: true,
+			petName: 'Rex',
+			pet: { name: 'Rex' },
+			nick: 'rex',
+		});
+		const dto = { ...withPet };
+		mapper.update(dto, { id: '2', hasPet: false, petName: '', pet: null, nick: null });
+
+		// Assert
+		assert.match(code, /const __mappergenValue_petName = this\.petNameOf\(source\);/);
+		assert.deepEqual(without, { id: '1', nick: '  ', always: undefined });
+		assert.deepEqual(withPet, {
+			id: '1',
+			petName: 'Rex',
+			petLabel: 'pet Rex',
+			nick: 'rex',
+			always: 'Rex',
+		});
+		assert.deepEqual(dto, { id: '2', always: undefined });
+	});
+}
+
+test('maps a generic wrapper through a method declared for one instantiation', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Page<T> { items: T[]; total: number; next?: string }
+interface Row { id: string; secret: string }
+interface Dto { id: string }
+/** @mapper */
+export abstract class Mapper {
+  abstract toPage(source: Page<Row>): Page<Dto>;
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toPage({ items: [{ id: '1', secret: 'x' }], total: 1 }), {
+		items: [{ id: '1' }],
+		total: 1,
+	});
 });

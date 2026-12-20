@@ -59,6 +59,8 @@ export interface FieldPlan {
 	target: string;
 	expression: Expr;
 	guard?: Guard;
+	/** A value computed once before the field is set, which `expression` and `guard` then read. */
+	bind?: { name: string; value: Expr };
 }
 
 interface MethodRange {

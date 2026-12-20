@@ -391,12 +391,15 @@ export function analyze(
 		targetOptional: boolean;
 		/** From `@default`: what an empty source value becomes, instead of what the target type says. */
 		defaultValue?: string;
+		/** The name a method result is held in when it decides whether the field appears. */
+		binding?: string;
 	}
 
 	interface Outcome {
 		expression: Expr;
 		/** When set, the value is emitted conditionally rather than assigned. */
 		guard?: Guard;
+		bind?: { name: string; value: Expr };
 		usedDefault?: boolean;
 	}
 
@@ -479,10 +482,14 @@ export function analyze(
 	function produces(site: Site, signature: TypeScript.Signature, fit: Fit): boolean {
 		const returned = checker.getReturnTypeOfSignature(signature);
 		const expected = expectedOf(site, fit);
+		if (expected === undefined || types.isUnsupportedType(returned)) return false;
+		if (checker.isTypeAssignableTo(returned, expected)) return true;
+		// An optional target is left out when the method has nothing for it.
 		return (
-			expected !== undefined &&
-			!types.isUnsupportedType(returned) &&
-			checker.isTypeAssignableTo(returned, expected)
+			site.targetOptional &&
+			fit.whole &&
+			site.binding !== undefined &&
+			checker.isTypeAssignableTo(checker.getNonNullableType(returned), expected)
 		);
 	}
 
@@ -499,7 +506,14 @@ export function analyze(
 	}
 
 	/** Call a method that fits, bridging the empty cases the target's way. */
-	function applyCall(site: Site, outcome: Outcome, callee: string, label: string, fit: Fit): void {
+	function applyCall(
+		site: Site,
+		outcome: Outcome,
+		callee: string,
+		label: string,
+		fit: Fit,
+		signature: TypeScript.Signature,
+	): void {
 		const reason = `'${label}' cannot receive ${describe(site.readType)}`;
 		if (fit.whole) {
 			const call: Expr = { kind: 'call', callee, argument: site.access };
@@ -512,6 +526,23 @@ export function analyze(
 					whenPresent(site, call),
 					reason,
 				);
+			// The method decides: an empty result leaves an optional target out, computed once,
+			// with or without exactOptionalPropertyTypes.
+			const returned = checker.getReturnTypeOfSignature(signature);
+			if (site.targetOptional && site.binding !== undefined && types.isEmpty(returned)) {
+				const held: Expr = { kind: 'item', name: site.binding };
+				const value: Expr = outcome.guard
+					? {
+							kind: 'ifPresent',
+							test: site.access,
+							then: outcome.expression,
+							otherwise: { kind: 'literal', text: 'undefined' },
+						}
+					: outcome.expression;
+				outcome.bind = { name: site.binding, value };
+				outcome.expression = held;
+				outcome.guard = { kind: 'present', argument: held };
+			}
 			return;
 		}
 
@@ -555,7 +586,7 @@ export function analyze(
 				site.method,
 				`${kind} '${label}' cannot produce ${fit.whole ? site.targetLabel : `elements of ${site.targetLabel}`} (${describe(site.targetType)}).`,
 			);
-		applyCall(site, outcome, call.callee, label, fit);
+		applyCall(site, outcome, call.callee, label, fit, call.signature);
 	}
 
 	/** Find the one method whose types fit: this mapper's methods first, then the other mappers' mapping methods. */
@@ -589,7 +620,14 @@ export function analyze(
 				);
 			}
 			const callee = calls.calleeFor(winner.candidate, site.mapperClass, site.file);
-			applyCall(site, outcome, callee, winner.candidate.label, winner.fit);
+			applyCall(
+				site,
+				outcome,
+				callee,
+				winner.candidate.label,
+				winner.fit,
+				winner.candidate.signature,
+			);
 			return;
 		}
 		fail(
@@ -954,6 +992,7 @@ export function analyze(
 			readType,
 			targetType,
 			targetOptional,
+			binding: `__mappergenValue_${property.name.replace(/\W/g, '_')}`,
 		};
 		if (rules?.default !== undefined) site.defaultValue = rules.default;
 		const outcome: Outcome = { expression: access };
@@ -1033,6 +1072,7 @@ export function analyze(
 
 		const plan: FieldPlan = { target: property.name, expression: outcome.expression };
 		if (outcome.guard) plan.guard = outcome.guard;
+		if (outcome.bind) plan.bind = outcome.bind;
 		return plan;
 	}
 

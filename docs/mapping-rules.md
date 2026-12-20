@@ -26,7 +26,13 @@ type. Most take one source and return the target; a method can also take
 after build transformation; calling it without transformation fails immediately.
 
 The mapper itself cannot be generic, extend another class, or declare a constructor
-or instance fields. Converters are concrete methods on it.
+or instance fields. Converters are concrete methods on it; what they need beyond the
+value, such as a formatter, lives in module scope next to the mapper.
+
+Mapping methods are not generic either. A generic wrapper such as `Page<T>` is mapped
+by a method declared for the instantiation at hand, `abstract toUserPage(source:
+Page<UserRow>): Page<UserDto>`, whose `items` find `toDto` by their types; one such
+method per pair of types.
 
 A method's source and target must each be a concrete object shape, or a collection
 on both sides for a [list mapping method](#lists-and-arrays). A source may also be a
@@ -390,11 +396,29 @@ A target that allows neither `null`, `undefined` nor absence still fails the bui
 `string | null` into `string` has nowhere to put the missing case. Bridging also
 never weakens type checking: `number | null` into `string | undefined` still fails.
 
-A converter that accepts the nullable source type gets the value as it is and its
-result is assigned as-is, which is how to set an optional target to `undefined`
-rather than omit it. A converter or mapping method that does not accept `null` or
+A converter that accepts the nullable source type gets the value as it is. Its result
+is assigned as-is, with one exception: an optional target is left out when the result
+is `null` or `undefined`, whether or not `exactOptionalPropertyTypes` is on, so the
+converter decides whether the field appears. A target declared `string | undefined`
+gets the `undefined`. A converter or mapping method that does not accept `null` or
 `undefined` is bridged like a copy: the empty case never reaches it, and the target
 decides what appears.
+
+This is also how a field is mapped on a condition. The converter sees what it needs,
+the whole source if need be, and returns `undefined` when the field should not be
+there:
+
+```ts
+/** @map petName = petNameOf(.) */
+abstract toDto(source: UserRow): UserDto;
+
+petNameOf(source: UserRow): string | undefined {
+	return source.hasPet ? source.petName : undefined;
+}
+```
+
+The result is computed once; `petName` is present in the output only when the
+converter has a value. The same holds for a method found by its types.
 
 Optional target fields still require a source, or an `@ignore`. When both fields are
 optional and there is no converter, an absent source field is omitted from the

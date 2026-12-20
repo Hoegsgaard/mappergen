@@ -25,6 +25,9 @@ The first stable release. Everything below is relative to 0.3.1.
   mappings between literal unions (`@map Done = COMPLETED`).
 - Update methods (`update(target, source): void`), several source parameters, inverse
   mappings (`@inverse toDto`) and `@ignore *`.
+- Conditional fields without new grammar: a method whose result is `undefined` or
+  `null` leaves an optional target out, computed once, with or without
+  `exactOptionalPropertyTypes`.
 - Collections (`Set`, `Map`, records) mapped like arrays, tuples position by position,
   discriminated union sources mapped member by member, and class targets whose
   constructor takes the fields by name.
