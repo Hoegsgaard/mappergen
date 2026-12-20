@@ -235,7 +235,6 @@ typed `any` goes through a converter that takes `unknown`.
 - [Build integration](https://github.com/Hoegsgaard/mappergen/blob/main/docs/build-integration.md): every bundler, plain `tsc`, tsx and ts-node-dev, CommonJS, supported Node and TypeScript versions.
 - [Editor support](https://github.com/Hoegsgaard/mappergen/blob/main/docs/editor-support.md): the language service plugin.
 - [Troubleshooting](https://github.com/Hoegsgaard/mappergen/blob/main/docs/troubleshooting.md): build errors and what to change.
-- [How MapperGen compares](https://github.com/Hoegsgaard/mappergen/blob/main/docs/comparison.md) and [migrating from AutoMapper TypeScript](https://github.com/Hoegsgaard/mappergen/blob/main/docs/migrating-from-automapper.md).
 - The [documentation index](https://github.com/Hoegsgaard/mappergen/blob/main/docs/README.md) lists everything.
 
 ## Examples

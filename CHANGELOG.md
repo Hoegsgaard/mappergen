@@ -39,8 +39,8 @@ The first stable release. Everything below is relative to 0.3.1.
 - A language service plugin, `mappergen/language-service`, with errors, completion and
   rename inside rules.
 - `mappergen --inspect [dir]` to read the generated code.
-- Examples for plain Node, Prisma with TS:ED, and NestJS; a comparison page, a
-  migration guide from AutoMapper TypeScript and a benchmark.
+- Examples for plain Node, Prisma with TS:ED, and NestJS, and `npm run bench`, which
+  times the generated code against a handwritten mapping of the same shape.
 
 ### Fixed
 

@@ -11,10 +11,6 @@ Start with the [README](../README.md) for installation and a first mapper. The r
 - [Editor support](editor-support.md): the language service plugin, with errors,
   completion and rename inside rules.
 - [Troubleshooting](troubleshooting.md): every build error and what to change.
-- [How MapperGen compares](comparison.md): against handwritten mapping, AutoMapper
-  TypeScript and ts-mapstruct, with a benchmark.
-- [Migrating from AutoMapper TypeScript](migrating-from-automapper.md): concept by
-  concept.
 - [Maintainer release guide](maintenance.md): how releases are made.
 
 Examples, each typechecked and validated by `npm run verify`:
