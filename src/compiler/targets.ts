@@ -1,0 +1,154 @@
+import type TypeScript from '@typescript/typescript6';
+
+import type { AnalysisContext } from './context.js';
+import { hasModifier, isTypeOnlyImport } from './syntax.js';
+
+export interface TargetAnalysis {
+	/** The properties of a concrete object type, or a failure for anything else. */
+	getObjectProperties(
+		type: TypeScript.Type,
+		node: TypeScript.Node,
+		label: string,
+	): TypeScript.Symbol[];
+	/** The constructor expression for a class target, or undefined for a plain object target. */
+	classConstructor(
+		target: TypeScript.Type,
+		method: TypeScript.MethodDeclaration,
+	): string | undefined;
+	/** The public data fields a mapping must fill. */
+	targetFields(
+		target: TypeScript.Type,
+		method: TypeScript.MethodDeclaration,
+		isClass: boolean,
+	): TypeScript.Symbol[];
+}
+
+export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
+	const { ts, checker, types } = ctx;
+	function fail(node: TypeScript.Node, message: string): never {
+		return ctx.diagnostics.fail(node, message);
+	}
+
+	function getObjectProperties(
+		type: TypeScript.Type,
+		node: TypeScript.Node,
+		label: string,
+	): TypeScript.Symbol[] {
+		if (
+			types.isUnsupportedType(type) ||
+			type.isUnion() ||
+			checker.isArrayType(type) ||
+			checker.isTupleType(type) ||
+			!(type.flags & ts.TypeFlags.Object) ||
+			checker.getIndexInfosOfType(type).length ||
+			checker.getSignaturesOfType(type, ts.SignatureKind.Call).length
+		) {
+			fail(
+				node,
+				`${label} must be a concrete object shape or an array; unions, tuples, index signatures and call signatures are unsupported.`,
+			);
+		}
+		return checker.getPropertiesOfType(type);
+	}
+
+	function classConstructor(
+		target: TypeScript.Type,
+		method: TypeScript.MethodDeclaration,
+	): string | undefined {
+		if (!(target.symbol?.flags & ts.SymbolFlags.Class)) return undefined;
+
+		const declaration = target.symbol.declarations?.find(ts.isClassDeclaration);
+		if (!declaration || hasModifier(ts, declaration, ts.SyntaxKind.AbstractKeyword)) {
+			fail(
+				method,
+				'Class targets must be concrete classes with a public constructor callable without arguments.',
+			);
+		}
+
+		// A type alias has no runtime constructor. Require the class's value name explicitly.
+		const returnType = method.type;
+		if (!returnType || !ts.isTypeReferenceNode(returnType)) {
+			fail(method, 'Use a runtime class reference as the return type for a class target.');
+		}
+		const reference = checker.getSymbolAtLocation(returnType.typeName);
+		const resolved =
+			reference &&
+			(reference.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(reference) : reference);
+		if (resolved !== target.symbol) {
+			fail(method, 'Class targets must use the class name, not a type alias, as the return type.');
+		}
+
+		let rootName: TypeScript.EntityName = returnType.typeName;
+		while (ts.isQualifiedName(rootName)) rootName = rootName.left;
+		if (isTypeOnlyImport(ts, checker.getSymbolAtLocation(rootName))) {
+			fail(
+				method,
+				'Class targets need a runtime import. Replace import type with a regular import.',
+			);
+		}
+
+		const constructorType = checker.getTypeOfSymbolAtLocation(target.symbol, declaration);
+		const constructors = checker.getSignaturesOfType(constructorType, ts.SignatureKind.Construct);
+		const acceptsNoArguments = constructors.some((signature) =>
+			signature.parameters.every((parameter) => {
+				const node = parameter.valueDeclaration;
+				return (
+					Boolean(parameter.flags & ts.SymbolFlags.Optional) ||
+					(node &&
+						ts.isParameter(node) &&
+						Boolean(node.initializer || node.questionToken || node.dotDotDotToken))
+				);
+			}),
+		);
+		if (!acceptsNoArguments) {
+			fail(
+				method,
+				'Class targets must have a public constructor callable without arguments; constructor argument mapping is unsupported.',
+			);
+		}
+
+		// The final compiler pass also checks constructor visibility and runtime name resolution.
+		return returnType.getText();
+	}
+
+	function targetFields(
+		target: TypeScript.Type,
+		method: TypeScript.MethodDeclaration,
+		isClass: boolean,
+	): TypeScript.Symbol[] {
+		return getObjectProperties(target, method, 'Target').filter((property) => {
+			const declarations = property.declarations ?? [];
+			const behavior = declarations.some(
+				(node) =>
+					ts.isMethodSignature(node) ||
+					ts.isMethodDeclaration(node) ||
+					ts.isGetAccessorDeclaration(node) ||
+					ts.isSetAccessorDeclaration(node),
+			);
+			const internal = declarations.some(
+				(node) =>
+					hasModifier(ts, node, ts.SyntaxKind.PrivateKeyword) ||
+					hasModifier(ts, node, ts.SyntaxKind.ProtectedKeyword) ||
+					(ts.isPropertyDeclaration(node) && ts.isPrivateIdentifier(node.name)),
+			);
+
+			// Class behavior and internal state belong to the constructor/prototype, not the input.
+			if (isClass && (behavior || internal)) return false;
+			if (behavior || internal || property.name.startsWith('__@')) {
+				fail(method, `Target '${property.name}' is not a supported public data field.`);
+			}
+			if (
+				isClass &&
+				declarations.some((node) => hasModifier(ts, node, ts.SyntaxKind.ReadonlyKeyword))
+			) {
+				fail(
+					method,
+					`Class target field '${property.name}' is readonly; mapping requires writable public fields.`,
+				);
+			}
+			return true;
+		});
+	}
+
+	return { getObjectProperties, classConstructor, targetFields };
+}

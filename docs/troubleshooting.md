@@ -17,8 +17,9 @@ location of the contract, method or annotation that caused it.
 | **Class target needs a runtime import**                                         | Replace `import type` with a regular import of the target class.                                                                                                                                     |
 | **TS6133 on a contract import**                                                 | The import is unused because the annotation resolves the name on its own. Delete the import.                                                                                                         |
 
-A contract reports one error at a time. Because delegation couples mapping methods,
-fixing a nested mapping can reveal the next error in its caller, or the other way
+All errors found in a build are reported together, one line per error, so several
+fields or methods can be fixed in one pass. Because delegation couples mapping methods,
+fixing a nested mapping can still reveal a new error in its caller, or the other way
 round.
 
 ## Debugging generated code

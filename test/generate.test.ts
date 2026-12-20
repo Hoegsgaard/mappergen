@@ -1,59 +1,13 @@
-import { test, type TestContext } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-	mkdtempSync,
-	mkdirSync,
-	symlinkSync,
-	writeFileSync,
-	readFileSync,
-	rmSync,
-	readdirSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { writeFileSync, readFileSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { generate } from 'mappergen/compiler';
 
 import ts from '@typescript/typescript6';
 
-function fixture(t: TestContext, contract: string, compilerOptions: Record<string, unknown> = {}) {
-	const dir = mkdtempSync(join(tmpdir(), 'mappergen-'));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
-	const project = join(dir, 'tsconfig.json');
-	writeFileSync(
-		project,
-		JSON.stringify({
-			compilerOptions: {
-				strict: true,
-				target: 'ES2022',
-				module: 'NodeNext',
-				moduleResolution: 'NodeNext',
-				types: [],
-				outDir: 'dist',
-				...compilerOptions,
-			},
-			include: ['*.ts'],
-		}),
-	);
-	const source = join(dir, 'Contract.ts');
-	writeFileSync(source, contract);
-	return { dir, project, source };
-}
-
-async function execute(f: ReturnType<typeof fixture>) {
-	const config = ts.readConfigFile(f.project, ts.sys.readFile);
-	const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, f.dir);
-	const compiled = generate(ts, f.project);
-	const host = ts.createCompilerHost(parsed.options);
-	const read = host.readFile.bind(host);
-	host.readFile = (file) => compiled.get(resolve(file)) ?? read(file);
-	const program = ts.createProgram(parsed.fileNames, parsed.options, host);
-	assert.equal(ts.getPreEmitDiagnostics(program).length, 0);
-	assert.equal(program.emit().emitSkipped, false);
-	const module = await import(pathToFileURL(join(f.dir, 'dist', 'Contract.js')).href);
-	return new module.Mapper();
-}
+import { contracts, execute, executeFile, fixture } from './helpers/fixture.js';
 
 test('generates executable methods; maps inherited fields and converters; excludes internal fields', async (t) => {
 	// Arrange
@@ -1475,44 +1429,6 @@ export abstract class Mapper {
 }
 
 // Delegating to a mapping method on another contract, qualified as Contract.method.
-const packageRoot = dirname(dirname(fileURLToPath(new URL('../dist/runtime.js', import.meta.url))));
-
-// Unlike fixture(), this links the package: a cross-contract delegate makes the
-// generator inject an import of `mappergen`, which then has to resolve.
-function contracts(
-	t: TestContext,
-	files: Record<string, string>,
-	compilerOptions: Record<string, unknown> = {},
-	include: readonly string[] = ['*.ts'],
-) {
-	const dir = mkdtempSync(join(tmpdir(), 'mappergen-cross-'));
-	t.after(() => rmSync(dir, { recursive: true, force: true }));
-	mkdirSync(join(dir, 'node_modules'));
-	symlinkSync(packageRoot, join(dir, 'node_modules/mappergen'), 'junction');
-	writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
-	const project = join(dir, 'tsconfig.json');
-	writeFileSync(
-		project,
-		JSON.stringify({
-			compilerOptions: {
-				strict: true,
-				target: 'ES2022',
-				module: 'NodeNext',
-				moduleResolution: 'NodeNext',
-				types: [],
-				outDir: 'dist',
-				...compilerOptions,
-			},
-			include,
-		}),
-	);
-	for (const [name, source] of Object.entries(files)) {
-		mkdirSync(dirname(join(dir, name)), { recursive: true });
-		writeFileSync(join(dir, name), source);
-	}
-	return { dir, project };
-}
-
 // The generator only typechecks transformed modules, so anything a consumer's own tsc
 // reports about the sources they wrote — an unused import, say — needs its own program.
 function handwrittenErrors(f: { dir: string; project: string }): string[] {
@@ -1525,22 +1441,6 @@ function handwrittenErrors(f: { dir: string; project: string }): string[] {
 	return ts
 		.getPreEmitDiagnostics(program)
 		.map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
-}
-
-async function executeFile(f: { dir: string; project: string }, emitted: string) {
-	const parsed = ts.parseJsonConfigFileContent(
-		ts.readConfigFile(f.project, ts.sys.readFile).config,
-		ts.sys,
-		f.dir,
-	);
-	const compiled = generate(ts, f.project);
-	const host = ts.createCompilerHost(parsed.options);
-	const read = host.readFile.bind(host);
-	host.readFile = (file) => compiled.get(resolve(file)) ?? read(file);
-	const program = ts.createProgram(parsed.fileNames, parsed.options, host);
-	assert.equal(ts.getPreEmitDiagnostics(program).length, 0);
-	assert.equal(program.emit().emitSkipped, false);
-	return import(pathToFileURL(join(f.dir, 'dist', emitted)).href);
 }
 
 const USER_CONTRACT = `export interface UserModel { id: string; firstName: string; secret: string }
@@ -2455,3 +2355,31 @@ export abstract class Mapper {
 		assert.throws(() => generate(ts, f.project), expected);
 	});
 }
+
+test('reports every error in a build at once, across fields, methods and mappers', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: { id: number }): { id: string; missing: boolean };
+  abstract toOther(source: { name: string }): { name: number };
+}
+/** @mapper */
+export abstract class Empty {}`,
+	);
+
+	// Act & Assert
+	assert.throws(
+		() => generate(ts, f.project),
+		(error: Error) => {
+			const reported = error.message.split('\n');
+			assert.match(reported[0] ?? '', /Field 'id': number is not assignable to string/);
+			assert.match(reported[1] ?? '', /Unmapped target 'missing'/);
+			assert.match(reported[2] ?? '', /Field 'name': string is not assignable to number/);
+			assert.match(reported[3] ?? '', /at least one abstract mapping method/);
+			assert.equal(reported.length, 4);
+			return true;
+		},
+	);
+});

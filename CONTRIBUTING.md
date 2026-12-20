@@ -73,13 +73,23 @@ releases are managed by the project maintainer.
 
 ## Find your way around
 
-- `src/generate.ts`: compiler orchestration, type analysis, method generation and
-  validation of the transformed program.
+- `src/generate.ts`: the public compiler API; loads the project, runs analysis, emits
+  and typechecks the result.
+- `src/compiler/program.ts`: tsconfig loading, compiler version check and the in-memory
+  typecheck of transformed modules.
+- `src/compiler/analyze.ts`: resolves each `@mapper` class into a plan of method and field
+  mappings, collecting every error. Uses `targets.ts` (target shapes and class
+  constructors), `delegates.ts` (mapping methods on this or another contract),
+  `copy.ts` (arrays and element copies) and `types.ts` (type predicates).
+- `src/compiler/model.ts`: the plan model: rules, expressions, guards, methods and files.
+- `src/compiler/emit.ts`: prints a plan as code, injects imports and produces source maps.
+- `src/compiler/diagnostics.ts`: error reporting with source locations.
 - `src/compiler/annotations.ts`: annotation syntax parsing, independent of compiler types.
 - `src/runtime.ts`: typed mapper instance lookup; no compiler or framework dependencies.
 - `src/vite.ts`: Vite lifecycle, transformation and dependency invalidation.
 - `src/cli.ts`: command-line validation.
 - `test/`: compiler, diagnostics, runtime, CLI, source map and integration tests.
+  `helpers/fixture.ts` builds temporary projects and runs generated mappers;
   `api.types.ts` checks the emitted public declarations during test compilation.
 - `examples/basic/`: two mappers, one delegating to the other, and their usage.
 

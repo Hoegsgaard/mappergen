@@ -1,0 +1,117 @@
+import { resolve } from 'node:path';
+
+import MagicString from 'magic-string';
+
+import {
+	RUNTIME_ALIAS,
+	type Expr,
+	type FilePlan,
+	type GeneratedMapper,
+	type Guard,
+	type MethodPlan,
+} from './model.js';
+
+interface SourceEdit {
+	start: number;
+	end: number;
+	text: string;
+}
+
+export function printExpr(expr: Expr): string {
+	switch (expr.kind) {
+		case 'source':
+			return 'source';
+		case 'access':
+			return `source[${JSON.stringify(expr.field)}]`;
+		case 'item':
+			return expr.name;
+		case 'literal':
+			return expr.text;
+		case 'call':
+			return `${expr.callee}(${printExpr(expr.argument)})`;
+		case 'spread':
+			return `[...${printExpr(expr.argument)}]`;
+		case 'map':
+			return `${printExpr(expr.argument)}.map((${expr.item}) => ${printExpr(expr.body)})`;
+		case 'coalesce':
+			return `${printExpr(expr.argument)} ?? ${expr.empty}`;
+		case 'ifPresent':
+			return `${printExpr(expr.test)} != null ? ${printExpr(expr.then)} : ${printExpr(expr.otherwise)}`;
+		case 'ifAbsent':
+			return `${printExpr(expr.test)} == null ? ${printExpr(expr.then)} : ${printExpr(expr.otherwise)}`;
+	}
+}
+
+export function printGuard(guard: Guard): string {
+	switch (guard.kind) {
+		case 'present':
+			return `${printExpr(guard.argument)} != null`;
+		case 'defined':
+			return `${printExpr(guard.argument)} !== undefined`;
+		case 'has':
+			return `${JSON.stringify(guard.field)} in source`;
+	}
+}
+
+function printBody(method: MethodPlan): string {
+	if (method.kind === 'list') return `    return ${printExpr(method.expression)};`;
+
+	if (method.construct) {
+		const assignments = method.fields.map(({ target, expression, guard }) => {
+			const assignment = `target[${JSON.stringify(target)}] = ${printExpr(expression)};`;
+			return guard ? `    if (${printGuard(guard)}) { ${assignment} }` : `    ${assignment}`;
+		});
+		return `    const target = new ${method.construct}();\n${assignments.join('\n')}\n    return target;`;
+	}
+
+	const properties = method.fields.map(({ target, expression, guard }) =>
+		guard
+			? `      ...(${printGuard(guard)} ? { ${JSON.stringify(target)}: ${printExpr(expression)} } : {}),`
+			: `      ${JSON.stringify(target)}: ${printExpr(expression)},`,
+	);
+	return `    return {\n${properties.join('\n')}\n    };`;
+}
+
+/** Apply a file's plan to a copy of its source; the handwritten file stays untouched. */
+export function emitFile(plan: FilePlan): GeneratedMapper {
+	const edits: SourceEdit[] = [];
+	for (const mapper of plan.mappers) {
+		for (const method of mapper.methods) {
+			edits.push({
+				start: method.start,
+				end: method.end,
+				text: `${method.declaration} {\n${printBody(method)}\n  }`,
+			});
+		}
+		edits.push({
+			start: mapper.end,
+			end: mapper.end,
+			text: `\nObject.defineProperty(${mapper.name}, Symbol.for('mappergen/generated'), { value: true });\n`,
+		});
+	}
+
+	if (plan.needsRuntime)
+		edits.push({
+			start: 0,
+			end: 0,
+			text: `import { getMapper as ${RUNTIME_ALIAS} } from 'mappergen';\n`,
+		});
+	for (const { alias, exported, specifier } of plan.contracts)
+		edits.push({
+			start: 0,
+			end: 0,
+			text: `import { ${exported} as ${alias} } from ${specifier};\n`,
+		});
+
+	const content = new MagicString(plan.text);
+	for (const edit of edits.sort((a, b) => b.start - a.start)) {
+		if (edit.start === edit.end) content.appendLeft(edit.start, edit.text);
+		else content.overwrite(edit.start, edit.end, edit.text);
+	}
+
+	const file = resolve(plan.fileName);
+	return {
+		code: content.toString(),
+		map: content.generateMap({ source: file, includeContent: true, hires: true }),
+	};
+}
