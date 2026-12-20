@@ -15,6 +15,8 @@ export interface TypeTools {
 	/** `any` or `unknown`: a value that says nothing about itself. */
 	isOpaque(type: TypeScript.Type): boolean;
 	canCopyDirectly(type: TypeScript.Type): boolean;
+	/** The very same declared object type on both sides, so the value passes through as it is. */
+	isSameObject(from: TypeScript.Type, to: TypeScript.Type): boolean;
 	hasFlag(type: TypeScript.Type, flag: TypeScript.TypeFlags): boolean;
 	isEmpty(type: TypeScript.Type): boolean;
 	/** An array, Set, Map or string-keyed record, with what it holds. */
@@ -113,6 +115,15 @@ export function createTypeTools(ts: typeof TypeScript, checker: TypeScript.TypeC
 		isUnsupportedType,
 		isOpaque,
 		canCopyDirectly,
+		isSameObject: (from, to) => {
+			const bare = checker.getNonNullableType(from);
+			return (
+				bare === checker.getNonNullableType(to) &&
+				Boolean(bare.flags & ts.TypeFlags.Object) &&
+				!isUnsupportedType(bare) &&
+				collectionOf(bare) === undefined
+			);
+		},
 		hasFlag,
 		isEmpty: (type) => hasFlag(type, ts.TypeFlags.Null) || hasFlag(type, ts.TypeFlags.Undefined),
 		collectionOf,

@@ -51,26 +51,27 @@ Rules are JSDoc tags on the mapping method. Each `@map` line reads as "target ge
 source": the target field on the left, where the value comes from on the right. Most
 fields need none: see [Finding a method by its types](#finding-a-method-by-its-types).
 
-| Rule                                  | Behavior                                                                      |
-| ------------------------------------- | ----------------------------------------------------------------------------- |
-| Same field name                       | Copy compatible scalar values, or call the one method whose types fit.        |
-| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                      |
-| Array of scalars                      | Copy into a new array automatically.                                          |
-| `@map target = source`                | Take another source field, or a path into one: `@map city = address.city`.    |
-| `@map address.city = source`          | Fill a nested target: `address` is built from the rules on its fields.        |
-| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method on this mapper.     |
-| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.              |
-| `@map target = method(.)`             | Map the field from the whole source.                                          |
-| `@map target = "constant"`            | Set a target to a string, number, boolean or `null`.                          |
-| `@default target = "value"`           | What an empty source value becomes, instead of what the target type says.     |
-| `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself. |
-| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                   |
-| `@ignore target`                      | Leave an optional target out on purpose.                                      |
-| `@ignore *`                           | Leave out every target without a source that can do without one.              |
-| `@inverse method`                     | Reuse a sibling method's renames the other way round.                         |
-| `@patch`                              | On an update method: an undefined source leaves the field alone.              |
-| `@map target = param.field`           | With several sources: say which parameter a field comes from.                 |
-| Source-only field                     | Exclude it from the result.                                                   |
+| Rule                                  | Behavior                                                                          |
+| ------------------------------------- | --------------------------------------------------------------------------------- |
+| Same field name                       | Copy compatible scalar values, or call the one method whose types fit.            |
+| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                          |
+| Array of scalars                      | Copy into a new array automatically.                                              |
+| `@map target = source`                | Take another source field, or a path into one: `@map city = address.city`.        |
+| `@map address.city = source`          | Fill a nested target: `address` is built from the rules on its fields.            |
+| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method on this mapper.         |
+| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.                  |
+| `@map target = method(.)`             | Map the field from the whole source.                                              |
+| `@map target = "constant"`            | Set a target to a string, number, boolean or `null`.                              |
+| `@default target = "value"`           | What an empty source value becomes, instead of what the target type says.         |
+| `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself.     |
+| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                       |
+| `@ignore target`                      | Leave an optional target out on purpose.                                          |
+| `@ignore *`                           | Leave out every target without a source that can do without one.                  |
+| `@inverse method`                     | Reuse a sibling method's renames the other way round.                             |
+| `@patch`                              | On an update method: an undefined source leaves the field alone.                  |
+| `@map target = param.field`           | With several sources: say which parameter a field comes from.                     |
+| `@map target = param`                 | With several sources: the whole parameter. One named like a target needs no rule. |
+| Source-only field                     | Exclude it from the result.                                                       |
 
 Whitespace around `=` and inside the parentheses is free: `@map name=sensorName` and
 `@map name = sensorName` are the same rule. `.` stands for the whole value, on either
@@ -285,7 +286,9 @@ export abstract class SensorMapping {
 The nested mapping is generated and checked field by field, so adding a field to
 `PlacementDto` that cannot be mapped fails the build instead of silently producing
 `undefined`. A nested object is never copied by reference: when no method fits, the
-build stops.
+build stops. The one exception is a field of the very same declared type on both
+sides, such as a DTO carried into a larger DTO: there is nothing to leave behind, so
+the value passes through as it is, also as the elements of an array.
 
 The mapping method may be declared in any order relative to its caller, may serve
 several fields, and may be the mapping method itself for recursive structures. A
@@ -642,8 +645,9 @@ and cannot be named in a rule; it is called from your code.
 
 ## Several sources
 
-A mapping method can take more than one source parameter. The parameters keep their
-names, and a field is looked up in all of them:
+A mapping method can take more than one source parameter, of any type. The
+parameters keep their names, and a field is looked up in all of them that have
+fields:
 
 ```ts
 /** @mapper */
@@ -665,6 +669,38 @@ as `@map actor = toActor(viewer)` names the parameter instead. A method with sev
 sources is never found by a field's types; it is called from your code, or named in
 a rule from another method with the same parameters. Flattening with
 `@map . = row.owner` works as with one source.
+
+A parameter is also a value of its own. One named like a target field fills it whole,
+ahead of any field of that name, and goes through the same copy, bridging and method
+lookup as a field would: a scalar is copied, an array of rows goes through the
+mapping method for its elements, a nullable value is bridged. So a parameter does
+not need fields at all:
+
+```ts
+/** @mapper */
+export abstract class IntakeMapping {
+	/**
+	 * @map open = org.intakeOpen
+	 * @map linkToken = link.token
+	 * @map externalDimensionIds = toIds(dimensions)
+	 */
+	abstract toStatus(org: Org, link: IntakeLink | null, dimensions: Dimension[]): Status;
+
+	abstract toOptions(dimensions: Dimension[], currencies: Currency[]): Options;
+
+	abstract toToken(accessToken: string): AccessToken;
+
+	protected toIds(value: Dimension[]): string[] {
+		return value.map((dimension) => dimension.id);
+	}
+}
+```
+
+`toOptions` needs no rule: `currencies` is the parameter, copied into a new array, and
+`dimensions` goes through the one mapping method that maps a `Dimension`. A path into
+a nullable parameter reads through `?.`, so `link.token` is `string | undefined` and
+fills an optional target or is bridged. A lone parameter without fields keeps its
+name too, as `toToken` shows. A list target is still built from one source parameter.
 
 An update method takes the target first and then any number of sources:
 `abstract update(target: Dto, row: Row, viewer: Viewer): void`.

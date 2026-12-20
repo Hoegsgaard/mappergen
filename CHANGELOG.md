@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0 (2026-12-20)
+
+### Added
+
+- Source parameters of any type. In a method with several sources a parameter may be
+  a scalar, an array or a nullable object; a parameter named like a target field fills
+  it whole, ahead of a field of that name, through the usual copy, bridging and method
+  lookup. A path into a nullable parameter reads through `?.`. A lone parameter
+  without fields keeps its name, as `toToken(accessToken: string): Token`.
+- A field of the very same declared object type on both sides passes through as it
+  is, also as the elements of an array. A look-alike of another type still needs a
+  method. This changes one existing case silently: a method such as
+  `toAddress(source: Address): Address` that a same-typed field used to find by its
+  types is no longer called; name it with `@map address = toAddress(address)` to keep
+  it. The value is shared with the source, where the field used to be built fresh.
+
+### Changed
+
+- A method with several sources may take an array parameter; only a list target still
+  requires one source. An array as the only source of an object target is a value used
+  whole, as `toSummary(items: Item[]): Summary` with `@map count = countOf(items)`,
+  where it used to be refused as a list method.
+
 ## 1.0.0 (2026-12-20)
 
 The first stable release. Everything below is relative to 0.3.1.

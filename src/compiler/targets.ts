@@ -17,6 +17,8 @@ export interface ClassTarget {
 }
 
 export interface TargetAnalysis {
+	/** A concrete object shape: an object type, or an intersection of them. */
+	isShape(type: TypeScript.Type): boolean;
 	/** The properties of a concrete object type, or a failure for anything else. */
 	getObjectProperties(
 		type: TypeScript.Type,
@@ -216,5 +218,5 @@ export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
 		);
 	}
 
-	return { getObjectProperties, classConstructor, targetFields, isReadonly };
+	return { isShape, getObjectProperties, classConstructor, targetFields, isReadonly };
 }

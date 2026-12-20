@@ -144,10 +144,10 @@ export function analyze(
 	/** The parameter a path starts in: named outright when there are several, or the one holding its first field. */
 	function rootOf(scope: ObjectScope, path: Path, node: TypeScript.Node): [Root, Path] {
 		const [first] = path;
-		const [only] = scope.roots;
-		if (only && scope.roots.length === 1) return [only, path];
 		const named = scope.roots.find((root) => root.name === first);
 		if (named) return [named, path.slice(1)];
+		const [only] = scope.roots;
+		if (only && scope.roots.length === 1) return [only, path];
 		if (first === undefined)
 			fail(
 				node,
@@ -185,7 +185,7 @@ export function analyze(
 				);
 			let type = types.getSymbolType(property);
 			// Reading an optional property, or through an empty value, yields `T | undefined`.
-			const chained = index > 0 && types.isEmpty(current);
+			const chained = types.isEmpty(current) && (index > 0 || root.access.kind === 'param');
 			if (property.flags & ts.SymbolFlags.Optional || chained)
 				type = checker.getNullableType(type, ts.TypeFlags.Undefined);
 			access =
@@ -1015,6 +1015,8 @@ export function analyze(
 	): Path | undefined {
 		if (rules?.map?.source.kind === 'path') return rules.map.source.path;
 		const name = property.name;
+		// A parameter's name wins over a field of that name, as it does in a written path.
+		if (scope.roots.some((root) => root.name === name)) return [name];
 		const candidates: { path: Path; flattened?: Flattened }[] = [];
 		for (const root of scope.roots)
 			if (root.properties.has(name))
@@ -1204,13 +1206,14 @@ export function analyze(
 				0,
 			);
 			const payloadFits =
-				types.canCopyDirectly(sourceType) &&
-				types.canCopyDirectly(targetType) &&
-				// Compare payloads; null/undefined differences are bridged below, not rejected.
-				checker.isTypeAssignableTo(
-					checker.getNonNullableType(readType),
-					checker.getNonNullableType(targetType),
-				);
+				types.isSameObject(readType, targetType) ||
+				(types.canCopyDirectly(sourceType) &&
+					types.canCopyDirectly(targetType) &&
+					// Compare payloads; null/undefined differences are bridged below, not rejected.
+					checker.isTypeAssignableTo(
+						checker.getNonNullableType(readType),
+						checker.getNonNullableType(targetType),
+					));
 			const mismatch = `${describe(readType)} is not assignable to ${describe(targetType)}`;
 
 			if (copied) {
@@ -1413,12 +1416,24 @@ export function analyze(
 				"In an update method with several sources, 'target' is the first parameter; rename the source.",
 			);
 
+		// One source with fields is read field by field as `source`. Several keep their names, and
+		// so does a lone source without fields (a scalar, an array, a nullable object), used whole.
+		const named = !single || !targets.isShape(sourceTypes[0]!);
+		// Whole, a lone `any` (an unresolved import) or tuple says nothing to map by.
+		if (
+			single &&
+			named &&
+			(types.isOpaque(sourceTypes[0]!) ||
+				types.isUnsupportedType(sourceTypes[0]!) ||
+				types.tupleElementsOf(sourceTypes[0]!))
+		)
+			targets.getObjectProperties(sourceTypes[0]!, sourceParameters[0]!, 'Source');
 		const declared = (parameter: TypeScript.ParameterDeclaration, name: string): string =>
 			`${name}: ${parameter.type!.getText()}`;
 		const parameters = [
 			...(update ? [declared(method.parameters[0]!, 'target')] : []),
 			...sourceParameters.map((parameter, index) =>
-				declared(parameter, single ? 'source' : names[index]!),
+				declared(parameter, named ? names[index]! : 'source'),
 			),
 		];
 		const range = {
@@ -1429,7 +1444,8 @@ export function analyze(
 
 		const [source] = sourceTypes;
 		const isCollection = (type: TypeScript.Type): boolean => types.collectionOf(type) !== undefined;
-		if (single && source && (isCollection(source) || isCollection(target))) {
+		// An array target makes a list method; an array source alone is a value used whole.
+		if (single && source && isCollection(target)) {
 			if (update && (types.collectionOf(target)?.kind !== 'array' || isReadonlyArray(target)))
 				fail(
 					method,
@@ -1443,7 +1459,7 @@ export function analyze(
 			if (update) plan.update = true;
 			return plan;
 		}
-		if (!single && (sourceTypes.some(isCollection) || isCollection(target)))
+		if (!single && isCollection(target))
 			fail(method, 'A list mapping method takes one source parameter.');
 		if (single && source && isValueSet(source) && isValueSet(target)) {
 			if (update) fail(method, 'Values cannot be updated in place; return the value instead.');
@@ -1478,17 +1494,19 @@ export function analyze(
 			return { kind: 'switch', ...range, ...planSwitch(method, source, target, mapperClass, file) };
 		}
 
-		const roots: Root[] = sourceParameters.map((parameter, index) => {
+		const roots: Root[] = sourceParameters.map((_parameter, index) => {
 			const type = sourceTypes[index]!;
 			const name = names[index]!;
+			const bare = checker.getNonNullableType(type);
 			const properties = new Map(
-				targets
-					.getObjectProperties(type, parameter, single ? 'Source' : `Source '${name}'`)
-					.map((property) => [property.name, property]),
+				(targets.isShape(bare) ? checker.getPropertiesOfType(bare) : []).map((property) => [
+					property.name,
+					property,
+				]),
 			);
-			return single
-				? { type, properties, access: { kind: 'source' } }
-				: { name, type, properties, access: { kind: 'param', name } };
+			return named
+				? { name, type, properties, access: { kind: 'param', name } }
+				: { type, properties, access: { kind: 'source' } };
 		});
 		const constructor = update ? undefined : targets.classConstructor(target, method);
 		const isClass = update

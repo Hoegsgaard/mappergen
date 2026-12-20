@@ -2214,7 +2214,7 @@ export abstract class Mapper {
 
 for (const { name, contract, expected } of [
 	{
-		name: 'rejects a list source mapped to a single target',
+		name: 'rejects an element rule on a method that builds one target from a list',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
@@ -2222,7 +2222,7 @@ export abstract class Mapper {
   abstract toDtos(source: UserModel[]): UserDto;
   abstract toDto(source: UserModel): UserDto;
 }`,
-		expected: /must have an array source and an array target/,
+		expected: /'\.' as the target takes a source path to flatten/,
 	},
 	{
 		name: 'rejects a single source mapped to a list target',
@@ -5158,4 +5158,173 @@ export abstract class Mapper {
 		byId: new Map([[1, { id: 'u1' }]]),
 		counts: { 1: 2 },
 	});
+});
+
+const PARAMETERS = `export interface Org { id: string; name: string; intakeOpen: boolean }
+export interface Link { token: string; organisationId: string }
+export interface Dim { id: string; name: string; secret: string }
+export interface Ref { id: string; name: string }
+export interface Status { open: boolean; linkToken?: string; externalDimensionIds: string[] }
+export interface Options { dimensions: Ref[]; currencies: string[] }
+export interface Token { accessToken: string }
+export interface Count { count: number }`;
+
+test('a parameter of any type is a source: a scalar or array by its name, a nullable object by its fields', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${PARAMETERS}
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map open = org.intakeOpen
+   * @map linkToken = link.token
+   * @map externalDimensionIds = toIds(dimensions)
+   */
+  abstract toStatus(org: Org, link: Link | null, dimensions: Dim[]): Status;
+  abstract toOptions(dimensions: Dim[], currencies: string[]): Options;
+  abstract toToken(accessToken: string): Token;
+  /** @map count = countOf(dimensions) */
+  abstract toCount(dimensions: Dim[]): Count;
+  abstract toReference(source: Dim): Ref;
+  protected toIds(value: Dim[]): string[] { return value.map((dim) => dim.id); }
+  protected countOf(value: Dim[]): number { return value.length; }
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+	const org = { id: 'o1', name: 'Acme', intakeOpen: true };
+	const dims = [{ id: 'd1', name: 'Travel', secret: 'x' }];
+	const currencies = ['DKK', 'EUR'];
+	const options = mapper.toOptions(dims, currencies);
+
+	// Assert
+	assert.match(code, /toToken\(accessToken: string\): Token/);
+	assert.match(code, /link\?\.\["token"\]/);
+	assert.deepEqual(mapper.toStatus(org, { token: 't1', organisationId: 'o1' }, dims), {
+		open: true,
+		linkToken: 't1',
+		externalDimensionIds: ['d1'],
+	});
+	assert.deepEqual(mapper.toStatus(org, null, []), { open: true, externalDimensionIds: [] });
+	assert.deepEqual(options, {
+		dimensions: [{ id: 'd1', name: 'Travel' }],
+		currencies: ['DKK', 'EUR'],
+	});
+	assert.notEqual(options.currencies, currencies);
+	assert.deepEqual(mapper.toToken('jwt'), { accessToken: 'jwt' });
+	assert.deepEqual(mapper.toCount(dims), { count: 1 });
+});
+
+test('a parameter named like a target fills it whole, ahead of a field of that name', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface User { id: string; name: string; memberships: { role: string }[] }
+interface Membership { orgId: string; role: string }
+interface Summary { orgId: string }
+interface AuthUser { id: string; name: string; memberships: Summary[]; activeOrgId: string | null }
+/** @mapper */
+export abstract class Mapper {
+  abstract toAuthUser(user: User, memberships: Membership[], activeOrgId: string | null): AuthUser;
+  abstract toSummary(source: Membership): Summary;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+	const user = { id: 'u1', name: 'Ada', memberships: [{ role: 'shadow' }] };
+
+	// Assert
+	assert.deepEqual(mapper.toAuthUser(user, [{ orgId: 'o1', role: 'admin' }], null), {
+		id: 'u1',
+		name: 'Ada',
+		memberships: [{ orgId: 'o1' }],
+		activeOrgId: null,
+	});
+});
+
+for (const { name, method, expected } of [
+	{
+		name: 'a rule naming a parameter for the target of its name',
+		method: `/** @map accessToken = accessToken */
+  abstract toToken(accessToken: string): Token;`,
+		expected: /'accessToken = accessToken' changes nothing/,
+	},
+	{
+		name: 'a list target from several parameters',
+		method: 'abstract toReferences(dimensions: Dim[], currencies: string[]): Ref[];',
+		expected: /A list mapping method takes one source parameter/,
+	},
+	{
+		name: 'a target no parameter fills',
+		method: 'abstract toToken(token: string): Token;',
+		expected: /Unmapped target 'accessToken': source field 'accessToken' is missing/,
+	},
+]) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(
+			t,
+			`${PARAMETERS}
+/** @mapper */
+export abstract class Mapper {
+  ${method}
+}`,
+		);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('a field of the very same declared type passes through as it is', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`export interface Address { street: string; city: string }
+export interface Row { id: string; address: Address; previous: Address | null; tags: Address[] }
+export interface Dto { id: string; address: Address; previous?: Address; tags: Address[] }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+	const row = {
+		id: 'r1',
+		address: { street: 'Main', city: 'Aarhus' },
+		previous: null,
+		tags: [{ street: 'Side', city: 'Odense' }],
+	};
+	const dto = mapper.toDto(row);
+
+	// Assert
+	assert.equal(dto.address, row.address);
+	assert.ok(!('previous' in dto));
+	assert.deepEqual(dto.tags, row.tags);
+	assert.notEqual(dto.tags, row.tags);
+	assert.equal(dto.tags[0], row.tags[0]);
+});
+
+test('a look-alike of another declared type is still not copied', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Address { street: string; city: string }
+interface Place { street: string; city: string }
+interface Row { address: Address }
+interface Dto { address: Place }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(() => generate(ts, f.project), /nothing maps Address to Place/);
 });

@@ -38,7 +38,11 @@ export function createCopyPlanner(checker: TypeScript.TypeChecker, types: TypeTo
 	): Expr | undefined {
 		const nested = copyCollection(from, to, value, depth);
 		if (nested) return nested;
-		if (!types.canCopyDirectly(from) || !types.canCopyDirectly(to)) return undefined;
+		if (
+			!(types.canCopyDirectly(from) && types.canCopyDirectly(to)) &&
+			!types.isSameObject(from, to)
+		)
+			return undefined;
 		if (
 			!checker.isTypeAssignableTo(checker.getNonNullableType(from), checker.getNonNullableType(to))
 		)
@@ -88,7 +92,10 @@ export function createCopyPlanner(checker: TypeScript.TypeChecker, types: TypeTo
 		if (types.isUnsupportedType(fromElement) || types.isUnsupportedType(toElement))
 			return undefined;
 
-		if (types.canCopyDirectly(fromElement) && checker.isTypeAssignableTo(fromElement, toElement))
+		if (
+			(types.canCopyDirectly(fromElement) || types.isSameObject(fromElement, toElement)) &&
+			checker.isTypeAssignableTo(fromElement, toElement)
+		)
 			return { kind: 'copy', of: toCollection.kind, argument: expression };
 
 		const item = `__mappergenItem${depth}`;
