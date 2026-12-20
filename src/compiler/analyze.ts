@@ -22,7 +22,7 @@ import { hasModifier, isMapper, jsDocTags, suggest, tagText } from './syntax.js'
 import { createTargetAnalysis } from './targets.js';
 import { createTypeTools } from './types.js';
 
-const RULE_TAGS = ['map', 'default', 'ignore', 'inverse'] as const;
+const RULE_TAGS = ['map', 'default', 'ignore', 'inverse', 'patch'] as const;
 const REMOVED_TAGS = new Map<string, string>([
 	['convert', '@convert was replaced by @map: write @map target = converter(source).'],
 	[
@@ -47,6 +47,10 @@ interface ObjectScope {
 	ignored: Set<string>;
 	/** `@ignore *`: a target without a source is left out when it can be. */
 	ignoreUnmapped: boolean;
+	/** `@patch`: an update leaves a target alone when its source is undefined. */
+	patch: boolean;
+	/** The target path this scope builds: empty for the method's target, `['address']` for a nested one. */
+	prefix: Path;
 }
 
 interface Root {
@@ -60,6 +64,9 @@ interface Root {
 interface Flattened {
 	path: Path;
 	type: TypeScript.Type;
+	tag: TypeScript.JSDocTag;
+	/** Some target field is filled from it; one that none is has no effect. */
+	used: boolean;
 }
 
 /** The rules one target field carries. */
@@ -68,6 +75,8 @@ interface FieldRules {
 	/** Where the map rule is written, for errors about it. */
 	mapTag?: TypeScript.JSDocTag;
 	default?: string;
+	/** Rules on the fields of this target, with its own name taken off: `@map address.city = city`. */
+	nested?: [Rule, TypeScript.JSDocTag][];
 }
 
 /** A source path read from a parameter, with empty values bridged along the way. */
@@ -110,7 +119,13 @@ export function analyze(
 		const rules: [Rule, TypeScript.JSDocTag][] = [];
 		for (const tag of jsDocTags(ts, method)) {
 			const name = tag.tagName.text;
-			if (name === 'map' || name === 'default' || name === 'ignore' || name === 'inverse') {
+			if (
+				name === 'map' ||
+				name === 'default' ||
+				name === 'ignore' ||
+				name === 'inverse' ||
+				name === 'patch'
+			) {
 				try {
 					rules.push([parseRule(name, tagText(tag)), tag]);
 				} catch (error) {
@@ -200,22 +215,39 @@ export function analyze(
 			return rules;
 		};
 
+		const label = (name: string): string => [...scope.prefix, name].join('.');
+		const nest = (name: string, rule: Rule, tag: TypeScript.JSDocTag): void => {
+			if (!known(name)) fail(tag, `Unknown target field '${label(name)}'.`);
+			(entry(name).nested ??= []).push([rule, tag]);
+		};
+
 		for (const [rule, tag] of scope.rules) {
 			if (rule.kind === 'inverse') continue;
+			if (rule.kind === 'patch') {
+				if (!scope.update) fail(tag, '@patch applies to update methods.');
+				if (scope.patch) fail(tag, 'Duplicate @patch.');
+				scope.patch = true;
+				continue;
+			}
 			if (rule.kind === 'ignoreUnmapped') {
 				if (scope.ignoreUnmapped) fail(tag, 'Duplicate @ignore *.');
 				scope.ignoreUnmapped = true;
 				continue;
 			}
 			if (rule.kind === 'ignore' || rule.kind === 'default') {
-				const [name] = rule.target;
-				if (name === undefined || !known(name)) fail(tag, `Unknown target field '${name}'.`);
+				const [name, ...rest] = rule.target;
+				if (name === undefined || !known(name))
+					fail(tag, `Unknown target field '${label(name ?? '')}'.`);
+				if (rest.length) {
+					nest(name, { ...rule, target: rest }, tag);
+					continue;
+				}
 				if (rule.kind === 'ignore') {
-					if (scope.ignored.has(name)) fail(tag, `Duplicate @ignore for '${name}'.`);
+					if (scope.ignored.has(name)) fail(tag, `Duplicate @ignore for '${label(name)}'.`);
 					scope.ignored.add(name);
 				} else {
 					const rules = entry(name);
-					if (rules.default !== undefined) fail(tag, `Duplicate @default for '${name}'.`);
+					if (rules.default !== undefined) fail(tag, `Duplicate @default for '${label(name)}'.`);
 					rules.default = rule.value;
 				}
 				continue;
@@ -232,24 +264,56 @@ export function analyze(
 				if (rule.via || rule.source.kind !== 'path' || !rule.source.path.length)
 					fail(tag, "'.' as the target takes a source path to flatten, as @map . = user.");
 				const { readType } = resolvePath(scope, rule.source.path, tag);
-				scope.flattened.push({ path: rule.source.path, type: readType });
+				scope.flattened.push({ path: rule.source.path, type: readType, tag, used: false });
 				continue;
 			}
-			if (rest.length)
-				fail(
-					tag,
-					`Nested target paths such as '${rule.target.path.join('.')}' are not supported yet.`,
-				);
-			if (!known(name)) fail(tag, `Unknown target field '${name}'.`);
+			if (!known(name)) fail(tag, `Unknown target field '${label(name)}'.`);
+			if (rest.length) {
+				nest(name, { ...rule, target: { kind: 'path', path: rest } }, tag);
+				continue;
+			}
 			const rules = entry(name);
-			if (rules.map) fail(tag, `Duplicate rule for '${name}'.`);
+			if (rules.map) fail(tag, `Duplicate rule for '${label(name)}'.`);
 			rules.map = rule;
 			rules.mapTag = tag;
 		}
 
+		for (const [name, rules] of fields) {
+			const [first] = rules.nested ?? [];
+			if (first && (rules.map || rules.default !== undefined))
+				fail(
+					rules.mapTag ?? first[1],
+					`Field '${label(name)}' has a rule of its own and rules for its fields; keep one.`,
+				);
+			// A same-named field is copied without a rule, unless a flattened source competes for it.
+			// Inside a nested target the rule is what asks for the target to be built.
+			const { map, mapTag } = rules;
+			if (
+				!scope.prefix.length &&
+				map &&
+				mapTag &&
+				!map.via &&
+				map.source.kind === 'path' &&
+				map.source.path.length === 1 &&
+				map.source.path[0] === name &&
+				!scope.flattened.length
+			)
+				fail(
+					mapTag,
+					`'${name} = ${name}' changes nothing: a field of the same name is copied without a rule.`,
+				);
+		}
 		for (const name of scope.ignored)
-			if (fields.has(name)) fail(scope.method, `Field '${name}' is both mapped and ignored.`);
+			if (fields.has(name))
+				fail(scope.method, `Field '${label(name)}' is both mapped and ignored.`);
 		return fields;
+	}
+
+	/** Flattening a source no target field reads from has no effect. */
+	function checkFlattened(scope: ObjectScope): void {
+		for (const { path, tag, used } of scope.flattened)
+			if (!used)
+				fail(tag, `'. = ${path.join('.')}' flattens nothing: no target field is filled from it.`);
 	}
 
 	/** The one rule a list mapping method may carry: `@map . = mappingMethod(.)`. */
@@ -259,6 +323,7 @@ export function analyze(
 			if (rule.kind === 'inverse')
 				fail(tag, '@inverse applies to object and value mapping methods, not list methods.');
 			if (rule.kind === 'ignoreUnmapped') fail(tag, '@ignore * applies to object mapping methods.');
+			if (rule.kind === 'patch') fail(tag, '@patch applies to object update methods.');
 			if (
 				rule.kind !== 'map' ||
 				rule.target.kind !== 'path' ||
@@ -339,6 +404,7 @@ export function analyze(
 		for (const [rule, tag] of rules) {
 			if (rule.kind === 'inverse') continue;
 			if (rule.kind === 'ignoreUnmapped') fail(tag, '@ignore * applies to object mapping methods.');
+			if (rule.kind === 'patch') fail(tag, '@patch applies to object update methods.');
 			if (rule.kind !== 'map' || rule.via)
 				fail(
 					tag,
@@ -351,6 +417,8 @@ export function analyze(
 				fail(tag, `${JSON.stringify(to)} is not a value of ${describe(target)}.`);
 			if (!sourceValues.has(from))
 				fail(tag, `${JSON.stringify(from)} is not a value of ${describe(source)}.`);
+			if (to === from)
+				fail(tag, `'${text} = ${text}' changes nothing: a value of the same name maps on its own.`);
 			if (explicit.has(from)) fail(tag, `Duplicate rule for source value ${JSON.stringify(from)}.`);
 			explicit.set(from, text);
 		}
@@ -630,10 +698,42 @@ export function analyze(
 			);
 			return;
 		}
+		const converter = converterHint(site);
 		fail(
 			site.method,
-			`${site.subject}: nothing maps ${pair}. Add a mapping method or converter for those types, or name one with ${site.hint}.`,
+			`${site.subject}: nothing maps ${pair}. ${
+				converter
+					? `Add a converter such as ${converter} to the mapper, or a mapping method,`
+					: 'Add a mapping method or converter for those types,'
+			} or name one with ${site.hint}.`,
 		);
+	}
+
+	/** A converter signature that would settle the site, when both types are short enough to name. */
+	function converterHint(site: Site): string | undefined {
+		let from = checker.getNonNullableType(site.readType);
+		let to = checker.getNonNullableType(site.targetType);
+		// Collections of the same kind are mapped element by element, so the converter takes an element.
+		for (;;) {
+			const fromCollection = types.collectionOf(from);
+			const toCollection = types.collectionOf(to);
+			if (!fromCollection || !toCollection || !copy.sameShape(fromCollection, toCollection)) break;
+			from = checker.getNonNullableType(fromCollection.element);
+			to = checker.getNonNullableType(toCollection.element);
+		}
+		const fromText = describe(from);
+		const toText = describe(to);
+		if (/[{}<>|'"\n]/.test(fromText + toText) || fromText.length + toText.length > 60)
+			return undefined;
+		const stem = (type: TypeScript.Type, text: string): string => {
+			const named = (type.aliasSymbol ?? type.symbol)?.name;
+			return (named && !named.startsWith('__') ? named : text).replace(/\W/g, '');
+		};
+		const fromStem = stem(from, fromText);
+		const toStem = stem(to, toText);
+		if (!fromStem || !toStem) return undefined;
+		const name = `${fromStem[0]!.toLowerCase()}${fromStem.slice(1)}To${toStem[0]!.toUpperCase()}${toStem.slice(1)}`;
+		return `${name}(value: ${fromText}): ${toText}`;
 	}
 
 	function planList(
@@ -899,20 +999,74 @@ export function analyze(
 	): Path | undefined {
 		if (rules?.map?.source.kind === 'path') return rules.map.source.path;
 		const name = property.name;
-		const candidates: Path[] = [];
+		const candidates: { path: Path; flattened?: Flattened }[] = [];
 		for (const root of scope.roots)
 			if (root.properties.has(name))
-				candidates.push(root.name === undefined ? [name] : [root.name, name]);
-		for (const { path, type } of scope.flattened)
-			if (checker.getPropertyOfType(checker.getNonNullableType(type), name))
-				candidates.push([...path, name]);
+				candidates.push({ path: root.name === undefined ? [name] : [root.name, name] });
+		for (const flattened of scope.flattened)
+			if (checker.getPropertyOfType(checker.getNonNullableType(flattened.type), name))
+				candidates.push({ path: [...flattened.path, name], flattened });
 		const [first, second] = candidates;
 		if (second)
 			fail(
 				scope.method,
-				`Field '${name}' is found in several places: ${candidates.map((path) => `'${path.join('.')}'`).join(', ')}. Name one with @map ${name} = ${second.join('.')}.`,
+				`Field '${[...scope.prefix, name].join('.')}' is found in several places: ${candidates.map(({ path }) => `'${path.join('.')}'`).join(', ')}. Name one with @map ${[...scope.prefix, name].join('.')} = ${second.path.join('.')}.`,
 			);
-		return first;
+		if (first?.flattened) first.flattened.used = true;
+		return first?.path;
+	}
+
+	/** A target built from rules on its own fields, as `@map address.city = city`; the rest follow the usual rules. */
+	function planNested(
+		property: TypeScript.Symbol,
+		rules: [Rule, TypeScript.JSDocTag][],
+		scope: ObjectScope,
+	): FieldPlan {
+		const prefix = [...scope.prefix, property.name];
+		const name = prefix.join('.');
+		const [, at] = rules[0]!;
+		const type = checker.getNonNullableType(types.getSymbolType(property));
+		if (type.symbol?.flags & ts.SymbolFlags.Class)
+			fail(
+				at,
+				`Nested target '${name}' is a class; build it with a method, as @map ${name} = method(.).`,
+			);
+		const properties = targets.targetFields(type, at, false);
+		if (!properties.length) fail(at, `Nested target '${name}' has no fields.`);
+		// An update fills a nested object that is always there like the target itself; one that
+		// may be missing is built fresh, since there may be nothing to fill.
+		const update =
+			scope.update &&
+			!(property.flags & ts.SymbolFlags.Optional) &&
+			!types.isEmpty(types.getSymbolType(property));
+		const inner: ObjectScope = {
+			...scope,
+			rules,
+			flattened: [],
+			ignored: new Set(),
+			update,
+			patch: scope.patch && update,
+			isClass: false,
+			prefix,
+		};
+		const fields = planFields(inner, properties);
+		const expression: Expr = { kind: 'object', fields };
+		if (update) expression.update = true;
+		return { target: property.name, expression };
+	}
+
+	/** Plan every target field of a scope; a flattening nothing reads from is then an error. */
+	function planFields(scope: ObjectScope, properties: readonly TypeScript.Symbol[]): FieldPlan[] {
+		const rules = collectRules(scope, properties);
+		const before = diagnostics.entries.length;
+		const fields: FieldPlan[] = [];
+		for (const property of properties) {
+			const field = diagnostics.collect(() => planField(property, rules.get(property.name), scope));
+			if (field) fields.push(field);
+		}
+		// A field that failed may be the one that would have read from it.
+		if (diagnostics.entries.length === before) checkFlattened(scope);
+		return fields;
 	}
 
 	function planField(
@@ -925,21 +1079,23 @@ export function analyze(
 			assertIgnorable(property, scope);
 			return undefined;
 		}
+		if (rules?.nested) return planNested(property, rules.nested, scope);
 
+		const name = [...scope.prefix, property.name].join('.');
 		const targetType = types.getSymbolType(property);
 		if (types.isUnsupportedType(targetType))
-			fail(method, `Target '${property.name}' has an unsupported type.`);
+			fail(method, `Target '${name}' has an unsupported type.`);
 
 		const map = rules?.map;
 		// An error about a written rule points at the rule; the rest point at the method.
 		const at = rules?.mapTag ?? method;
 		if (map?.source.kind === 'literal') {
 			if (rules?.default !== undefined)
-				fail(at, `Field '${property.name}' is a constant and takes no @default.`);
+				fail(at, `Field '${name}' is a constant and takes no @default.`);
 			if (!checker.isTypeAssignableTo(literalTypeOf(map.source.text), targetType))
 				fail(
 					at,
-					`Field '${property.name}': ${map.source.text} is not assignable to ${describe(targetType)}.`,
+					`Field '${name}': ${map.source.text} is not assignable to ${describe(targetType)}.`,
 				);
 			return { target: property.name, expression: { kind: 'literal', text: map.source.text } };
 		}
@@ -949,7 +1105,7 @@ export function analyze(
 		)
 			fail(
 				method,
-				`Field '${property.name}': default ${rules.default} is not assignable to ${describe(targetType)}.`,
+				`Field '${name}': default ${rules.default} is not assignable to ${describe(targetType)}.`,
 			);
 
 		const path = locateSource(property, rules, scope);
@@ -961,14 +1117,27 @@ export function analyze(
 					: `source field '${property.name}' is missing`;
 			fail(
 				method,
-				`Unmapped target '${property.name}': ${where}. Add @map ${property.name} = sourceField, or @ignore ${property.name} if the target is optional.`,
+				`Unmapped target '${name}': ${where}. Add @map ${name} = sourceField, or @ignore ${name} if the target is optional.`,
 			);
 		}
 
 		// `.` or a bare parameter name maps from the whole value, which no field access or optionality applies to.
-		const { access, readType, symbol, root, fieldPath } = resolvePath(scope, path, at);
+		const resolved = resolvePath(scope, path, at);
+		const { access, symbol, root, fieldPath } = resolved;
 		const sourceName = path.length ? path.join('.') : undefined;
 		const what = sourceName === undefined ? 'the source' : `field '${sourceName}'`;
+		// In a patch an undefined source leaves the target alone, so the field is planned without it.
+		const skipsUndefined = scope.patch && types.hasFlag(resolved.readType, ts.TypeFlags.Undefined);
+		const readType = skipsUndefined ? withoutUndefined(resolved.readType) : resolved.readType;
+		if (
+			skipsUndefined &&
+			rules?.default !== undefined &&
+			!types.hasFlag(readType, ts.TypeFlags.Null)
+		)
+			fail(
+				method,
+				`@default for '${name}' is never used in a patch: an undefined ${what} leaves the target alone.`,
+			);
 		// The declared type of a direct field, before optionality is read into it.
 		const sourceType = fieldPath.length === 1 && symbol ? types.getSymbolType(symbol) : readType;
 		// An `any` or `unknown` source can still go through a method declared to take `unknown`.
@@ -983,16 +1152,16 @@ export function analyze(
 			method,
 			mapperClass: scope.mapperClass,
 			file: scope.file,
-			subject: `Field '${property.name}'`,
-			targetLabel: `target '${property.name}'`,
+			subject: `Field '${name}'`,
+			targetLabel: `target '${name}'`,
 			what,
 			sourceLabel: sourceName === undefined ? 'the source' : `'${sourceName}'`,
-			hint: `@map ${property.name} = method(${sourceName ?? '.'})`,
+			hint: `@map ${name} = method(${sourceName ?? '.'})`,
 			access,
 			readType,
 			targetType,
 			targetOptional,
-			binding: `__mappergenValue_${property.name.replace(/\W/g, '_')}`,
+			binding: `__mappergenValue_${name.replace(/\W/g, '_')}`,
 		};
 		if (rules?.default !== undefined) site.defaultValue = rules.default;
 		const outcome: Outcome = { expression: access };
@@ -1067,13 +1236,26 @@ export function analyze(
 		if (site.defaultValue !== undefined && !outcome.usedDefault)
 			fail(
 				method,
-				`@default for '${property.name}' is never used: ${what} (${describe(readType)}) is always present.`,
+				`@default for '${name}' is never used: ${what} (${describe(readType)}) is always present.`,
 			);
 
 		const plan: FieldPlan = { target: property.name, expression: outcome.expression };
 		if (outcome.guard) plan.guard = outcome.guard;
 		if (outcome.bind) plan.bind = outcome.bind;
+		if (skipsUndefined) {
+			plan.when = access;
+			// Absence is what `when` tests; the guard would test it again.
+			if (plan.guard?.kind === 'has') delete plan.guard;
+		}
 		return plan;
+	}
+
+	/** The type with `undefined` taken out and `null` kept. */
+	function withoutUndefined(type: TypeScript.Type): TypeScript.Type {
+		const bare = checker.getNonNullableType(type);
+		return types.hasFlag(type, ts.TypeFlags.Null)
+			? checker.getNullableType(bare, ts.TypeFlags.Null)
+			: bare;
 	}
 
 	/** The method's own rules, with the renames of an `@inverse` sibling read the other way. */
@@ -1101,17 +1283,33 @@ export function analyze(
 			fail(tag, `'${name}' is not a mapping method on ${mapperClass.name?.text ?? 'this mapper'}.`);
 		if (sibling === method) fail(tag, 'A method cannot be its own inverse.');
 
-		// A target with a rule of its own is settled; the sibling's rules fill in the rest.
-		const settled = new Set<string>();
+		// A target with a rule of its own is settled, along with the paths above and below it;
+		// the sibling's rules fill in the rest.
+		const ownKeys: string[] = [];
 		for (const [rule] of rules) {
-			if (rule.kind === 'ignore') settled.add(rule.target.join('.'));
-			if (rule.kind === 'map') settled.add(operandKey(rule.target));
+			if (rule.kind === 'ignore') ownKeys.push(rule.target.join('.'));
+			if (rule.kind === 'map') ownKeys.push(operandKey(rule.target));
 		}
+		const settled = (key: string): boolean =>
+			ownKeys.some((o) => o === key || o.startsWith(`${key}.`) || key.startsWith(`${o}.`));
+		const parameters = new Set(
+			sibling.parameters.length > 1
+				? sibling.parameters.map((parameter) => parameter.name.getText())
+				: [],
+		);
+		let mirrorable = 0;
 		for (const [rule] of rulesOf(sibling)) {
 			if (rule.kind !== 'map') continue;
-			const mirrored = mirror(rule, values);
-			if (mirrored && !settled.has(operandKey(mirrored.target))) rules.push([mirrored, tag]);
+			const mirrored = mirror(rule, values, parameters);
+			if (!mirrored) continue;
+			mirrorable++;
+			if (!settled(operandKey(mirrored.target))) rules.push([mirrored, tag]);
 		}
+		if (!mirrorable)
+			fail(
+				tag,
+				`'@inverse ${name}' changes nothing: '${name}' has no renames to read the other way.`,
+			);
 		return rules;
 	}
 
@@ -1119,18 +1317,25 @@ export function analyze(
 		return operand.kind === 'literal' ? operand.text : operand.path.join('.');
 	}
 
-	/** A rename reads the same both ways; a nested path, constant or flattening does not. */
+	/** A rename reads the same both ways, nested on either side; a constant, a flattening or a parameter does not. */
 	function mirror(
 		rule: Extract<Rule, { kind: 'map' }>,
 		values: boolean,
+		parameters: ReadonlySet<string>,
 	): Extract<Rule, { kind: 'map' }> | undefined {
-		const single = (operand: Operand): boolean =>
-			operand.kind === 'literal' || operand.path.length === 1;
-		if (!single(rule.target) || !single(rule.source)) return undefined;
+		const named = (operand: Operand): boolean =>
+			operand.kind === 'literal' || operand.path.length > 0;
+		if (!named(rule.target) || !named(rule.source)) return undefined;
 		if (!values && rule.source.kind === 'literal') return undefined;
+		// A path into one of several parameters names a place that does not exist the other way.
+		if (rule.source.kind === 'path' && parameters.has(rule.source.path[0]!)) return undefined;
 		// A converted field keeps its rename; the way back is found by its types or named.
 		if (rule.via && operandKey(rule.target) === operandKey(rule.source)) return undefined;
 		return { kind: 'map', target: rule.source, source: rule.target };
+	}
+
+	function isReadonlyArray(type: TypeScript.Type): boolean {
+		return type.symbol?.name === 'ReadonlyArray';
 	}
 
 	function planMethod(
@@ -1203,12 +1408,18 @@ export function analyze(
 		const [source] = sourceTypes;
 		const isCollection = (type: TypeScript.Type): boolean => types.collectionOf(type) !== undefined;
 		if (single && source && (isCollection(source) || isCollection(target))) {
-			if (update) fail(method, 'Update mapping of lists is not supported yet.');
-			return {
+			if (update && (types.collectionOf(target)?.kind !== 'array' || isReadonlyArray(target)))
+				fail(
+					method,
+					`An update replaces the contents of an array; ${describe(target)} cannot be filled in place, so return it instead.`,
+				);
+			const plan: MethodPlan = {
 				kind: 'list',
 				...range,
 				expression: planList(method, source, target, mapperClass, file),
 			};
+			if (update) plan.update = true;
+			return plan;
 		}
 		if (!single && (sourceTypes.some(isCollection) || isCollection(target)))
 			fail(method, 'A list mapping method takes one source parameter.');
@@ -1283,13 +1494,10 @@ export function analyze(
 			flattened: [],
 			ignored: new Set(),
 			ignoreUnmapped: false,
+			patch: false,
+			prefix: [],
 		};
-		const rules = collectRules(scope, properties);
-		const fields: FieldPlan[] = [];
-		for (const property of properties) {
-			const field = diagnostics.collect(() => planField(property, rules.get(property.name), scope));
-			if (field) fields.push(field);
-		}
+		const fields = planFields(scope, properties);
 
 		// A constructor parameter takes the field of its name; the rest are assigned afterwards.
 		const args = constructorParameters.map((parameter): FieldPlan => {

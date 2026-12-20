@@ -153,6 +153,7 @@ line on the mapping method, read as "target gets source":
 | Null/undefined mismatch               | Bridge it automatically when the underlying types match.                      |
 | Same field name, different type       | Call the one method whose parameter and result fit, on this or any mapper.    |
 | `@map target = source`                | Take another source field, or a path into one: `@map city = address.city`.    |
+| `@map address.city = source`          | Fill a nested target: `address` is built from the rules on its fields.        |
 | `@map target = method(source)`        | Name the method yourself: a converter or a mapping method.                    |
 | `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.              |
 | `@map target = method(.)`             | Map the field from the whole source.                                          |
@@ -165,7 +166,8 @@ line on the mapping method, read as "target gets source":
 | `@map Done = COMPLETED`               | On a method between two literal unions: map one value to another.             |
 | `@map circle = method(.)`             | On a method from a union: name the method for the member whose kind is that.  |
 | `@inverse toDto`                      | Reuse a sibling method's renames the other way round.                         |
-| `update(target, source): void`        | Assign into an existing object instead of creating one.                       |
+| `update(target, source): void`        | Assign into an existing object, or refill an array, instead of creating one.  |
+| `@patch`                              | On an update: an undefined source leaves the field alone, `null` clears it.   |
 | `toDto(row, viewer)`                  | Several sources; point at one with `@map role = viewer.role`.                 |
 | Source-only field                     | Exclude it from the result.                                                   |
 

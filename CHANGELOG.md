@@ -25,6 +25,13 @@ The first stable release. Everything below is relative to 0.3.1.
   mappings between literal unions (`@map Done = COMPLETED`).
 - Update methods (`update(target, source): void`), several source parameters, inverse
   mappings (`@inverse toDto`) and `@ignore *`.
+- Nested target paths (`@map address.city = city`) build the nested object from rules
+  on its fields; in an update it is filled in place. `@inverse` mirrors them.
+- `@patch` on an update method: an undefined source leaves the field alone, `null`
+  clears it. An update between two arrays refills the target array in place.
+- Rules without effect are errors: a rename to the same name, a flattening nothing
+  reads from, an `@inverse` with nothing to mirror. A type pair nothing maps suggests
+  the converter signature to write.
 - Conditional fields without new grammar: a method whose result is `undefined` or
   `null` leaves an optional target out, computed once, with or without
   `exactOptionalPropertyTypes`.

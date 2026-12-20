@@ -303,3 +303,41 @@ test('the plugin leaves files without mappers alone and logs nothing for them', 
 	);
 	assert.deepEqual(e.logged, []);
 });
+
+test('completes and renames inside a nested target path', (t) => {
+	// Arrange
+	const e = editor(
+		t,
+		`import type { SensorRow, SensorDto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map address.city = city
+   * @map address.
+   * @map sensorName = name
+   * @map secret = "x"
+   */
+  abstract toRow(source: SensorDto): SensorRow;
+}`,
+	);
+	const models = readFileSync(e.modelsFile, 'utf8');
+	const position = models.indexOf('city') + 1;
+
+	// Act
+	const completions = e.plugin.getCompletionsAtPosition(
+		e.source,
+		e.after('@map address.'),
+		undefined,
+	);
+	const locations = e.plugin.findRenameLocations(e.modelsFile, position, false, false, {});
+
+	// Assert
+	assert.deepEqual(
+		completions?.entries.map((entry) => entry.name),
+		['street', 'city'],
+	);
+	const inRules = (locations ?? []).filter((location) => location.fileName === e.source);
+	assert.equal(inRules.length, 1);
+	assert.equal(e.textAt(inRules[0]!.textSpan), 'city');
+	assert.equal(e.textAt({ start: inRules[0]!.textSpan.start - 8, length: 8 }), 'address.');
+});

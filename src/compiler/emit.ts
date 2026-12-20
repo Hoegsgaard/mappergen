@@ -68,6 +68,8 @@ export function printExpr(expr: Expr): string {
 			return `${printExpr(expr.from)}[${expr.index}]`;
 		case 'tuple':
 			return `[${expr.elements.map(printExpr).join(', ')}]`;
+		case 'object':
+			return `{ ${expr.fields.map((field) => printProperty(field).trim()).join(' ')} }`;
 		case 'coalesce':
 			return `${printExpr(expr.argument)} ?? ${expr.fallback}`;
 		case 'ifPresent':
@@ -94,8 +96,55 @@ function printArgument({ expression, guard }: FieldPlan): string {
 	return guard ? `${printGuard(guard)} ? ${value} : undefined` : value;
 }
 
+/** One property of an object literal, spread in only when its guard holds. */
+function printProperty({ target, expression, guard }: FieldPlan): string {
+	return guard
+		? `      ...(${printGuard(guard)} ? { ${JSON.stringify(target)}: ${printExpr(expression)} } : {}),`
+		: `      ${JSON.stringify(target)}: ${printExpr(expression)},`;
+}
+
+/** The values computed once before the fields are set, nested targets included. */
+function bindingsOf(fields: readonly FieldPlan[]): string {
+	return fields
+		.flatMap((field) => [
+			...(field.bind ? [`    const ${field.bind.name} = ${printExpr(field.bind.value)};\n`] : []),
+			...(field.expression.kind === 'object'
+				? [bindingsOf(field.expression.fields.filter((f) => !f.when))]
+				: []),
+		])
+		.join('');
+}
+
+/**
+ * Assignments into an existing object. The target ends up as a fresh mapping would leave it: a
+ * field a fresh mapping omits is removed. In a patch, a field whose source is undefined is left
+ * as it was, its binding included. A nested object that is already there is filled the same way.
+ */
+function printUpdates(fields: readonly FieldPlan[], into: string): string[] {
+	return fields.flatMap(({ target, expression, guard, when, bind }) => {
+		const key = `${into}[${JSON.stringify(target)}]`;
+		if (expression.kind === 'object' && expression.update)
+			return printUpdates(expression.fields, key);
+		const assignment = `${key} = ${printExpr(expression)};`;
+		const statement = guard
+			? `if (${printGuard(guard)}) { ${assignment} } else { delete ${key}; }`
+			: assignment;
+		if (!when) return [`    ${statement}`];
+		const held = bind ? `const ${bind.name} = ${printExpr(bind.value)}; ` : '';
+		return [`    if (${printExpr(when)} !== undefined) { ${held}${statement} }`];
+	});
+}
+
 function printBody(method: MethodPlan): string {
-	if (method.kind === 'list') return `    return ${printExpr(method.expression)};`;
+	if (method.kind === 'list') {
+		if (!method.update) return `    return ${printExpr(method.expression)};`;
+		// The array keeps its identity: whoever holds it sees the new contents.
+		return [
+			`    const __mappergenResult = ${printExpr(method.expression)};`,
+			'    target.length = 0;',
+			'    for (const __mappergenItem of __mappergenResult) target.push(__mappergenItem);',
+		].join('\n');
+	}
 	if (method.kind === 'switch') {
 		const cases = method.cases.map(
 			({ value, expression }) => `      case ${value}: return ${printExpr(expression)};`,
@@ -108,22 +157,9 @@ function printBody(method: MethodPlan): string {
 	}
 
 	// A method result that decides whether the field appears is computed once.
-	const bindings = method.fields
-		.filter((field) => field.bind)
-		.map((field) => `    const ${field.bind!.name} = ${printExpr(field.bind!.value)};\n`)
-		.join('');
+	const bindings = bindingsOf([...(method.args ?? []), ...method.fields.filter((f) => !f.when)]);
 
-	if (method.update) {
-		// The target ends up as a fresh mapping would leave it: a field a fresh mapping omits is removed.
-		const assignments = method.fields.map(({ target, expression, guard }) => {
-			const key = JSON.stringify(target);
-			const assignment = `target[${key}] = ${printExpr(expression)};`;
-			return guard
-				? `    if (${printGuard(guard)}) { ${assignment} } else { delete target[${key}]; }`
-				: `    ${assignment}`;
-		});
-		return bindings + assignments.join('\n');
-	}
+	if (method.update) return bindings + printUpdates(method.fields, 'target').join('\n');
 
 	if (method.construct) {
 		const assignments = method.fields.map(({ target, expression, guard }) => {
@@ -134,11 +170,7 @@ function printBody(method: MethodPlan): string {
 		return `${bindings}    const target = new ${method.construct}(${args});\n${assignments.join('\n')}\n    return target;`;
 	}
 
-	const properties = method.fields.map(({ target, expression, guard }) =>
-		guard
-			? `      ...(${printGuard(guard)} ? { ${JSON.stringify(target)}: ${printExpr(expression)} } : {}),`
-			: `      ${JSON.stringify(target)}: ${printExpr(expression)},`,
-	);
+	const properties = method.fields.map(printProperty);
 	return `${bindings}    return {\n${properties.join('\n')}\n    };`;
 }
 

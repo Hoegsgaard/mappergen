@@ -23,7 +23,9 @@ export type Rule =
 	/** `@ignore *`: every target that can do without a value and has no source is left out. */
 	| { kind: 'ignoreUnmapped' }
 	/** `@inverse method`: the named method's renames, read the other way. */
-	| { kind: 'inverse'; method: string };
+	| { kind: 'inverse'; method: string }
+	/** `@patch`: an update leaves a target alone when its source is undefined. */
+	| { kind: 'patch' };
 
 export type Empty = 'null' | 'undefined';
 
@@ -45,6 +47,8 @@ export type Expr =
 	| { kind: 'map'; of: CollectionKind; argument: Expr; item: string; body: Expr }
 	| { kind: 'index'; from: Expr; index: number }
 	| { kind: 'tuple'; elements: Expr[] }
+	/** A nested target built from rules on its fields; in an update, one that is already there is filled in place. */
+	| { kind: 'object'; fields: FieldPlan[]; update?: boolean }
 	| { kind: 'coalesce'; argument: Expr; fallback: string }
 	| { kind: 'ifPresent'; test: Expr; then: Expr; otherwise: Expr }
 	| { kind: 'ifAbsent'; test: Expr; then: Expr; otherwise: Expr };
@@ -61,6 +65,8 @@ export interface FieldPlan {
 	guard?: Guard;
 	/** A value computed once before the field is set, which `expression` and `guard` then read. */
 	bind?: { name: string; value: Expr };
+	/** In a patch, the field is only touched when this value is not undefined. */
+	when?: Expr;
 }
 
 interface MethodRange {
@@ -78,7 +84,7 @@ export type MethodPlan =
 			update?: boolean;
 			fields: FieldPlan[];
 	  })
-	| (MethodRange & { kind: 'list'; expression: Expr })
+	| (MethodRange & { kind: 'list'; expression: Expr; update?: boolean })
 	/** A union source: each member goes to the method for it, chosen on the discriminant. */
 	| (MethodRange & {
 			kind: 'switch';

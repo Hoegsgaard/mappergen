@@ -6,7 +6,7 @@ import { createDiagnostics, type DiagnosticEntry } from './compiler/diagnostics.
 import { hasModifier, isMapper, jsDocTags } from './compiler/syntax.js';
 
 type TS = typeof TypeScript;
-const RULE_TAGS = new Set(['map', 'default', 'ignore', 'inverse']);
+const RULE_TAGS = new Set(['map', 'default', 'ignore', 'inverse', 'patch']);
 const ERROR_CODE = 70001;
 /** `target = method(source)` or `target = source`, with the position of each part. */
 const RULE = /^(\S+)\s*=\s*(?:([\w$]+(?:\.[\w$]+)?)\s*\(\s*(\S*?)\s*\)|(\S*))\s*$/d;
@@ -204,6 +204,23 @@ function init(modules: { typescript: TS }): {
 			return symbols;
 		}
 
+		/** The properties along a target path, nested targets included. */
+		function walkTarget(
+			checker: TypeScript.TypeChecker,
+			target: TypeScript.Type,
+			segments: readonly string[],
+		): (TypeScript.Symbol | undefined)[] {
+			const symbols: (TypeScript.Symbol | undefined)[] = [];
+			let current: TypeScript.Type | undefined = target;
+			for (const segment of segments) {
+				const property: TypeScript.Symbol | undefined =
+					current && checker.getPropertyOfType(checker.getNonNullableType(current), segment);
+				symbols.push(property);
+				current = property && checker.getTypeOfSymbol(property);
+			}
+			return symbols;
+		}
+
 		/** The property symbols a rule names, with where each is written. */
 		function referencesIn(
 			checker: TypeScript.TypeChecker,
@@ -215,9 +232,13 @@ function init(modules: { typescript: TS }): {
 				if (symbol) found.push({ symbol, start: segment.start, length: segment.name.length });
 			};
 			const targetSegments = (path: string, start: number): void => {
-				const [only] = segmentsOf(path, start);
-				if (only && types.target && !/^["'\d-]/.test(only.name))
-					add(checker.getPropertyOfType(types.target, only.name), only);
+				const segments = segmentsOf(path, start);
+				if (!types.target || /^["'\d-]/.test(segments[0]?.name ?? '"')) return;
+				walkTarget(
+					checker,
+					types.target,
+					segments.map((s) => s.name),
+				).forEach((symbol, index) => add(symbol, segments[index]!));
 			};
 			const sourceSegments = (path: string, start: number): void => {
 				if (/^["'\d-]|^(true|false|null)$/.test(path)) return;
@@ -469,11 +490,21 @@ function init(modules: { typescript: TS }): {
 			};
 
 			const program = service.getProgram();
+			if (site.name === 'patch') return [];
 			if (site.name === 'inverse')
 				return written.includes(' ') ? [] : methodsOf(site.mapperClass, true);
 			const equals = written.indexOf('=');
 			if (equals < 0) {
-				if (/\s\S*$/.test(written) || written.includes('.')) return [];
+				if (/\s\S*$/.test(written)) return [];
+				// Inside a nested target path, the fields of the object the path has reached.
+				const dot = written.lastIndexOf('.');
+				if (dot >= 0) {
+					const symbols = types.target
+						? walkTarget(checker, types.target, written.slice(0, dot).split('.'))
+						: [];
+					const last = symbols[symbols.length - 1];
+					return last ? fieldsOf(checker.getTypeOfSymbol(last)) : [];
+				}
 				return [
 					...(site.name === 'ignore' ? [{ name: '*', kind: field }] : []),
 					...fieldsOf(types.target),

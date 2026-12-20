@@ -8,8 +8,9 @@ const OPERAND = String.raw`${LITERAL}|${PATH}`;
 const MAP = new RegExp(
 	String.raw`^(${OPERAND})\s*=\s*(?:(${METHOD})\s*\(\s*(${PATH})\s*\)|(${OPERAND}))$`,
 );
-const DEFAULT = new RegExp(String.raw`^(${IDENTIFIER})\s*=\s*(${LITERAL})$`);
-const IGNORE = new RegExp(`^${IDENTIFIER}$`);
+const FIELD_PATH = String.raw`${IDENTIFIER}(?:\.${IDENTIFIER})*`;
+const DEFAULT = new RegExp(String.raw`^(${FIELD_PATH})\s*=\s*(${LITERAL})$`);
+const IGNORE = new RegExp(`^${FIELD_PATH}$`);
 const INVERSE = new RegExp(`^${IDENTIFIER}$`);
 const LITERAL_ONLY = new RegExp(`^(?:${LITERAL})$`);
 
@@ -20,6 +21,7 @@ export const DEFAULT_SYNTAX =
 export const IGNORE_SYNTAX =
 	'Expected @ignore target, or @ignore * for every target without a source that can do without one.';
 export const INVERSE_SYNTAX = 'Expected @inverse method, naming a mapping method on this mapper.';
+export const PATCH_SYNTAX = '@patch takes nothing after it.';
 
 function path(text: string): string[] {
 	return text === '.' ? [] : text.split('.');
@@ -40,13 +42,17 @@ function operand(text: string): Operand {
 
 /** Parse one rule tag without depending on the TypeScript compiler. */
 export function parseRule(
-	tagName: 'map' | 'default' | 'ignore' | 'inverse',
+	tagName: 'map' | 'default' | 'ignore' | 'inverse' | 'patch',
 	comment: string,
 ): Rule {
+	if (tagName === 'patch') {
+		if (comment !== '') throw new Error(PATCH_SYNTAX);
+		return { kind: 'patch' };
+	}
 	if (tagName === 'ignore') {
 		if (comment === '*') return { kind: 'ignoreUnmapped' };
 		if (!IGNORE.test(comment)) throw new Error(IGNORE_SYNTAX);
-		return { kind: 'ignore', target: [comment] };
+		return { kind: 'ignore', target: path(comment) };
 	}
 	if (tagName === 'inverse') {
 		if (!INVERSE.test(comment)) throw new Error(INVERSE_SYNTAX);
@@ -56,7 +62,7 @@ export function parseRule(
 		const match = DEFAULT.exec(comment);
 		const [, target, value] = match ?? [];
 		if (!target || !value) throw new Error(DEFAULT_SYNTAX);
-		return { kind: 'default', target: [target], value: literal(value) };
+		return { kind: 'default', target: path(target), value: literal(value) };
 	}
 
 	const match = MAP.exec(comment);

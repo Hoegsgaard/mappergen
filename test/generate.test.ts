@@ -2602,15 +2602,6 @@ export abstract class Mapper {
 }`,
 		expected: /Unknown tag '@mappr'\. Did you mean '@mapper'\?/,
 	},
-	{
-		name: 'rejects nested target paths for now',
-		mapper: `/** @mapper */
-export abstract class Mapper {
-  /** @map owner.name = name */
-  abstract toDto(source: { name: string }): { owner: { name: string } };
-}`,
-		expected: /Nested target paths such as 'owner\.name' are not supported yet/,
-	},
 ]) {
 	test(name, (t) => {
 		// Arrange
@@ -3479,9 +3470,14 @@ for (const { name, mapper, expected } of [
 		expected: /An update method takes the target first and then the source/,
 	},
 	{
-		name: 'a list update',
-		mapper: `abstract update(target: { id: string }[], source: { id: string }[]): void;`,
-		expected: /Update mapping of lists is not supported yet/,
+		name: 'a readonly list update',
+		mapper: `abstract update(target: readonly { id: string }[], source: { id: string }[]): void;`,
+		expected: /cannot be filled in place, so return it instead/,
+	},
+	{
+		name: 'a Set update',
+		mapper: `abstract update(target: Set<string>, source: Set<string>): void;`,
+		expected: /cannot be filled in place, so return it instead/,
 	},
 	{
 		name: 'a value update',
@@ -3781,7 +3777,7 @@ export abstract class Mapper {
 	});
 });
 
-test('an inverse mirrors renames only, not constants, paths, flattening or defaults', async (t) => {
+test('an inverse mirrors renames, not constants or flattening, and an own rule on an outer field wins over a mirrored path', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
@@ -4505,3 +4501,618 @@ export abstract class Mapper {
 		total: 1,
 	});
 });
+
+// Phase 9: patch semantics, nested targets, list updates, rules without effect.
+
+const PATCH = `export interface UserRow { id: string; name: string; email: string | null; nickname?: string; tags: string[] }
+export interface UserPatch { name?: string; email?: string | null; nickname?: string | null; tags?: string[] }`;
+
+test('a @patch update leaves a target alone when its source is undefined and clears it on null', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${PATCH}
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @patch
+   * @ignore id
+   */
+  abstract patch(target: UserRow, source: UserPatch): void;
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+	const row = { id: 'u1', name: 'Ada', email: 'ada@x', nickname: 'ada', tags: ['a'] };
+	mapper.patch(row, {});
+	const untouched = structuredClone(row);
+	mapper.patch(row, { email: null, nickname: null, tags: ['b'] });
+	const cleared = structuredClone(row);
+	mapper.patch(row, { name: 'Grace', nickname: 'grace' });
+
+	// Assert
+	assert.match(
+		code,
+		/if \(source\["name"\] !== undefined\) \{ target\["name"\] = source\["name"\]; \}/,
+	);
+	assert.match(
+		code,
+		/if \(source\["nickname"\] !== undefined\) \{ if \(source\["nickname"\] != null\) \{ target\["nickname"\] = source\["nickname"\]; \} else \{ delete target\["nickname"\]; \} \}/,
+	);
+	assert.deepEqual(untouched, {
+		id: 'u1',
+		name: 'Ada',
+		email: 'ada@x',
+		nickname: 'ada',
+		tags: ['a'],
+	});
+	assert.deepEqual(cleared, { id: 'u1', name: 'Ada', email: null, tags: ['b'] });
+	assert.deepEqual(row, { id: 'u1', name: 'Grace', email: null, nickname: 'grace', tags: ['b'] });
+});
+
+test('a @patch calls a converter only when the source is there, and fills a nested target in place', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { name: string; address: { city: string; zip: string }; label?: string }
+interface Patch { name?: string; city?: string; zip?: string; label?: string | null }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @patch
+   * @map name = upper(name)
+   * @map address.city = city
+   * @map address.zip = zip
+   * @map label = labelOf(label)
+   */
+  abstract patch(target: Row, source: Patch): void;
+  upper(value: string): string { return value.toUpperCase(); }
+  labelOf(value: string | null): string | undefined { return value ?? undefined; }
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+	const row = { name: 'ada', address: { city: 'Aarhus', zip: '8000' }, label: 'x' };
+	mapper.patch(row, { city: 'Odense', zip: '5000' });
+
+	// Assert
+	assert.match(
+		code,
+		/if \(source\["name"\] !== undefined\) \{ target\["name"\] = this\.upper\(source\["name"\]\); \}/,
+	);
+	assert.match(code, /if \(source\["label"\] !== undefined\) \{ const __mappergenValue_label = /);
+	assert.match(
+		code,
+		/if \(source\["city"\] !== undefined\) \{ target\["address"\]\["city"\] = source\["city"\]; \}/,
+	);
+	assert.deepEqual(row, { name: 'ada', address: { city: 'Odense', zip: '5000' }, label: 'x' });
+	mapper.patch(row, { name: 'grace', label: null, city: 'Aarhus' });
+	assert.deepEqual(row, { name: 'GRACE', address: { city: 'Aarhus', zip: '5000' } });
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: '@patch on a method that is not an update',
+		mapper: `/** @patch */
+  abstract toDto(source: { id: string }): { id: string };`,
+		expected: /@patch applies to update methods/,
+	},
+	{
+		name: '@patch on a list update',
+		mapper: `/** @patch */
+  abstract update(target: { id: string }[], source: { id: string }[]): void;`,
+		expected: /@patch applies to object update methods/,
+	},
+	{
+		name: '@patch with text after it',
+		mapper: `/** @patch name */
+  abstract update(target: { id: string }, source: { id: string }): void;`,
+		expected: /@patch takes nothing after it/,
+	},
+	{
+		name: 'a duplicate @patch',
+		mapper: `/**
+   * @patch
+   * @patch
+   */
+  abstract update(target: { id: string }, source: { id: string }): void;`,
+		expected: /Duplicate @patch/,
+	},
+	{
+		name: 'a @default that a patch never reaches',
+		mapper: `/**
+   * @patch
+   * @default name = "x"
+   */
+  abstract update(target: { name: string }, source: { name?: string }): void;`,
+		expected: /@default for 'name' is never used in a patch/,
+	},
+] as const) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(
+			t,
+			`/** @mapper */
+export abstract class Mapper {
+  ${mapper}
+}`,
+		);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('a @default on a nullable source still applies in a patch', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`/** @mapper */
+export abstract class Mapper {
+  /**
+   * @patch
+   * @default name = "anonymous"
+   */
+  abstract update(target: { name: string }, source: { name?: string | null }): void;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+	const row = { name: 'Ada' };
+	mapper.update(row, {});
+	assert.equal(row.name, 'Ada');
+	mapper.update(row, { name: null });
+
+	// Assert
+	assert.equal(row.name, 'anonymous');
+});
+
+const NESTED_TARGETS = `export interface Row { id: string; city: string; zip: string; country?: string; street: string; ownerName: string; ownerEmail: string | null }
+export interface Dto { id: string; address: { city: string; zip: string; country?: string; street: string }; owner: { name: string; email?: string } }`;
+
+test('nested target paths build the nested object, filling the rest of its fields by name', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${NESTED_TARGETS}
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map address.city = city
+   * @map owner.name = ownerName
+   * @map owner.email = ownerEmail
+   */
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+	const dto = mapper.toDto({
+		id: 'u1',
+		city: 'Aarhus',
+		zip: '8000',
+		street: 'Main',
+		ownerName: 'Ada',
+		ownerEmail: null,
+	});
+
+	// Assert
+	assert.match(
+		code,
+		/"address": \{ "city": source\["city"\], "zip": source\["zip"\], \.\.\.\(source\["country"\] != null \? \{ "country": source\["country"\] \} : \{\}\), "street": source\["street"\], \}/,
+	);
+	assert.deepEqual(dto, {
+		id: 'u1',
+		address: { city: 'Aarhus', zip: '8000', street: 'Main' },
+		owner: { name: 'Ada' },
+	});
+});
+
+test('nested targets take @ignore, @default, constants, converters and deeper paths', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; city: string; lat: number; lng: number }
+interface Dto { id: string; address: { city: string; country: string; note?: string; geo: { lat: string; lng: string } } }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map address.country = "DK"
+   * @ignore address.note
+   * @map address.geo.lat = toText(lat)
+   * @map address.geo.lng = toText(lng)
+   */
+  abstract toDto(source: Row): Dto;
+  toText(value: number): string { return String(value); }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ id: 'u1', city: 'Aarhus', lat: 56.1, lng: 10.2 }), {
+		id: 'u1',
+		address: { city: 'Aarhus', country: 'DK', geo: { lat: '56.1', lng: '10.2' } },
+	});
+});
+
+test('an update fills a nested target that is always there in place, and builds an optional one fresh', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { city: string; label: string | null; lat: number }
+interface Dto { address: { city: string; label?: string; stale?: string }; geo?: { lat: number; stale?: string } }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map address.city = city
+   * @map address.label = labelOf(label)
+   * @ignore address.stale
+   * @map geo.lat = lat
+   * @ignore geo.stale
+   */
+  abstract update(target: Dto, source: Row): void;
+  labelOf(value: string | null): string | undefined { return value ?? undefined; }
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+	const dto = { address: { city: 'Old', label: 'old', stale: 'x' }, geo: { lat: 1, stale: 'y' } };
+	mapper.update(dto, { city: 'Aarhus', label: null, lat: 56 });
+
+	// Assert
+	assert.match(code, /const __mappergenValue_address_label = this\.labelOf\(source\["label"\]\);/);
+	assert.match(code, /target\["address"\]\["city"\] = source\["city"\];/);
+	assert.match(code, /target\["geo"\] = \{ "lat": source\["lat"\], \};/);
+	assert.deepEqual(dto, { address: { city: 'Aarhus', stale: 'x' }, geo: { lat: 56 } });
+});
+
+test('an inverse mirrors a nested path both ways', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; address: { city: string } }
+interface Dto { id: string; city: string }
+/** @mapper */
+export abstract class Mapper {
+  /** @map city = address.city */
+  abstract toDto(source: Row): Dto;
+  /** @inverse toDto */
+  abstract toRow(source: Dto): Row;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toRow({ id: 'u1', city: 'Aarhus' }), {
+		id: 'u1',
+		address: { city: 'Aarhus' },
+	});
+	assert.deepEqual(mapper.toDto({ id: 'u1', address: { city: 'Aarhus' } }), {
+		id: 'u1',
+		city: 'Aarhus',
+	});
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'a nested path into a class target',
+		mapper: `class Address { city = ''; }
+/** @mapper */
+export abstract class Mapper {
+  /** @map address.city = city */
+  abstract toDto(source: { city: string }): { address: Address };
+}`,
+		expected:
+			/Nested target 'address' is a class; build it with a method, as @map address = method\(\.\)/,
+	},
+	{
+		name: 'a rule on a field together with rules for its fields',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map address = toAddress(city)
+   * @map address.zip = zip
+   */
+  abstract toDto(source: { city: string; zip: string }): { address: { city: string; zip: string } };
+  toAddress(city: string): { city: string; zip: string } { return { city, zip: '' }; }
+}`,
+		expected: /Field 'address' has a rule of its own and rules for its fields; keep one/,
+	},
+	{
+		name: 'an unknown nested field',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map address.town = city */
+  abstract toDto(source: { city: string; zip: string }): { address: { city: string; zip: string } };
+}`,
+		expected: /Unknown target field 'address\.town'/,
+	},
+	{
+		name: 'an unmapped nested field',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map address.city = city */
+  abstract toDto(source: { city: string }): { address: { city: string; zip: string } };
+}`,
+		expected:
+			/Unmapped target 'address\.zip': source field 'zip' is missing\. Add @map address\.zip = sourceField/,
+	},
+	{
+		name: 'a nested field both mapped and ignored',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map address.city = city
+   * @ignore address.city
+   */
+  abstract toDto(source: { city: string }): { address: { city?: string } };
+}`,
+		expected: /Field 'address\.city' is both mapped and ignored/,
+	},
+] as const) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(t, mapper);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('an update between arrays replaces the contents and keeps the array', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; firstName: string }
+interface Dto { id: string; name: string }
+/** @mapper */
+export abstract class Mapper {
+  /** @map name = firstName */
+  abstract toDto(source: Row): Dto;
+  abstract update(target: Dto[], source: Row[]): void;
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+	const list: unknown[] = [{ id: 'old', name: 'Old' }];
+	const held = list;
+	mapper.update(list, [
+		{ id: 'u1', firstName: 'Ada' },
+		{ id: 'u2', firstName: 'Grace' },
+	]);
+
+	// Assert
+	assert.match(code, /target\.length = 0;/);
+	assert.equal(list, held);
+	assert.deepEqual(list, [
+		{ id: 'u1', name: 'Ada' },
+		{ id: 'u2', name: 'Grace' },
+	]);
+	mapper.update(list, []);
+	assert.deepEqual(list, []);
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'a rule that renames a field to itself',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map id = id */
+  abstract toDto(source: { id: string }): { id: string };
+}`,
+		expected: /'id = id' changes nothing: a field of the same name is copied without a rule/,
+	},
+	{
+		name: 'a value rule that maps a value to itself',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map A = A */
+  abstract toStatus(source: 'A' | 'B'): 'A' | 'B';
+}`,
+		expected: /'"A" = "A"' changes nothing: a value of the same name maps on its own/,
+	},
+	{
+		name: 'a flattening no target reads from',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map . = owner */
+  abstract toDto(source: { id: string; owner: { name: string } }): { id: string };
+}`,
+		expected: /'\. = owner' flattens nothing: no target field is filled from it/,
+	},
+	{
+		name: 'an inverse of a method without renames',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map kind = "user" */
+  abstract toDto(source: { id: string }): { id: string; kind: string };
+  /** @inverse toDto */
+  abstract toRow(source: { id: string; kind: string }): { id: string };
+}`,
+		expected: /'@inverse toDto' changes nothing: 'toDto' has no renames to read the other way/,
+	},
+] as const) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(t, mapper);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('a same-name rule is allowed when a flattened source competes for the field', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { id: string; owner: { id: string; name: string } }
+interface Dto { id: string; name: string }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map . = owner
+   * @map id = id
+   */
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ id: 'r1', owner: { id: 'o1', name: 'Ada' } }), {
+		id: 'r1',
+		name: 'Ada',
+	});
+});
+
+test('a type pair nothing maps suggests the converter to write', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { createdAt: Date; amount: bigint; tags: string[] }
+interface Dto { createdAt: string; amount: number; tags: number[] }
+/** @mapper */
+export abstract class Mapper { abstract toDto(source: Row): Dto; }`,
+	);
+
+	// Act
+	let message = '';
+	try {
+		generate(ts, f.project);
+	} catch (error) {
+		message = String(error);
+	}
+
+	// Assert
+	assert.match(
+		message,
+		/Field 'createdAt': nothing maps Date to string\. Add a converter such as dateToString\(value: Date\): string to the mapper, or a mapping method, or name one with @map createdAt = method\(createdAt\)/,
+	);
+	assert.match(message, /Add a converter such as bigintToNumber\(value: bigint\): number/);
+	assert.match(
+		message,
+		/Field 'tags': nothing maps string\[\] to number\[\]\. Add a converter such as stringToNumber\(value: string\): number/,
+	);
+});
+
+test('a recursive type maps through the method for its own children', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Node { id: string; secret: string; children: Node[] }
+interface NodeDto { id: string; children: NodeDto[] }
+/** @mapper */
+export abstract class Mapper { abstract toDto(source: Node): NodeDto; }`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(
+		mapper.toDto({
+			id: 'root',
+			secret: 'x',
+			children: [{ id: 'a', secret: 'y', children: [{ id: 'b', secret: 'z', children: [] }] }],
+		}),
+		{ id: 'root', children: [{ id: 'a', children: [{ id: 'b', children: [] }] }] },
+	);
+});
+
+const MATRIX = `export class Label { constructor(public text: string, public note?: string) {} }
+export interface Address { city: string; zip?: string }
+export interface Row { id: string; pair: [string, number]; scores: Record<string, number>; city: string; zip?: string; tags: string[]; note: string | null; label: { text: string; note: string | null } }
+export interface Dto { id: string; pair: [string, number]; scores: Record<string, number>; address: Address; tags: string[]; note?: string; label: Label }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map address.city = city
+   * @map address.zip = zip
+   */
+  abstract toDto(source: Row): Dto;
+  abstract toLabel(source: { text: string; note: string | null }): Label;
+  /**
+   * @map address.city = city
+   * @map address.zip = zip
+   */
+  abstract update(target: Dto, source: Row): void;
+}`;
+
+for (const [name, options] of Object.entries({
+	noUncheckedIndexedAccess: { noUncheckedIndexedAccess: true },
+	useDefineForClassFields_off: { useDefineForClassFields: false },
+	exactOptionalPropertyTypes: { exactOptionalPropertyTypes: true },
+	isolatedModules_verbatim: { isolatedModules: true, verbatimModuleSyntax: true },
+	strict_off_nullchecks_on: { strict: false, strictNullChecks: true },
+	ES2020: { target: 'ES2020' },
+})) {
+	test(`generated code typechecks and runs under ${name}`, async (t) => {
+		// Arrange
+		const f = fixture(t, MATRIX, options);
+
+		// Act
+		const mapper = await execute(f);
+		const dto = mapper.toDto({
+			id: 'u1',
+			pair: ['a', 1],
+			scores: { x: 1 },
+			city: 'Aarhus',
+			tags: ['t'],
+			note: null,
+			label: { text: 'L1', note: 'n1' },
+		});
+		assert.deepEqual(
+			{ ...dto, label: { ...dto.label } },
+			{
+				id: 'u1',
+				pair: ['a', 1],
+				scores: { x: 1 },
+				address: { city: 'Aarhus' },
+				tags: ['t'],
+				label: { text: 'L1', note: 'n1' },
+			},
+		);
+		mapper.update(dto, {
+			id: 'u2',
+			pair: ['b', 2],
+			scores: { y: 2 },
+			city: 'Odense',
+			zip: '5000',
+			tags: [],
+			note: 'n',
+			label: { text: 'L2', note: 'n2' },
+		});
+
+		// Assert
+		assert.ok(dto.label instanceof mapper.constructor === false);
+		assert.deepEqual(
+			{ ...dto, label: { ...dto.label } },
+			{
+				id: 'u2',
+				pair: ['b', 2],
+				scores: { y: 2 },
+				address: { city: 'Odense', zip: '5000' },
+				tags: [],
+				note: 'n',
+				label: { text: 'L2', note: 'n2' },
+			},
+		);
+	});
+}

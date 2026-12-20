@@ -32,7 +32,8 @@ TypeScript 6.0.2 or later.
   and `mappergen` as the source. A target without a source, a misspelled field, two
   methods that both fit: all without running anything.
 - **Completion inside rules.** After `@map`, `@ignore` or `@default`, the target's
-  fields. After `=`, the source's fields, the mapper's methods and the other mappers;
+  fields, and after a dot in a target path, the fields of that nested target. After
+  `=`, the source's fields, the mapper's methods and the other mappers;
   after a dot, the fields of the nested object or the parameter, or the mapping methods
   of the other mapper; inside `method(`, the source's fields again. After `@inverse`,
   the sibling mapping methods. With several source parameters, the parameter names

@@ -31,7 +31,7 @@ export interface TargetAnalysis {
 	/** The public data fields a mapping must fill. */
 	targetFields(
 		target: TypeScript.Type,
-		method: TypeScript.MethodDeclaration,
+		method: TypeScript.Node,
 		isClass: boolean,
 	): TypeScript.Symbol[];
 	/** A field only a constructor can set. */
@@ -182,7 +182,7 @@ export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
 
 	function targetFields(
 		target: TypeScript.Type,
-		method: TypeScript.MethodDeclaration,
+		method: TypeScript.Node,
 		isClass: boolean,
 	): TypeScript.Symbol[] {
 		return getObjectProperties(target, method, 'Target').filter((property) => {

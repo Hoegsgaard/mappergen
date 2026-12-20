@@ -10,11 +10,15 @@ mapper, start with the [README](../README.md).
 - [Finding a method by its types](#finding-a-method-by-its-types)
 - [Converters and mapping methods](#converters-and-mapping-methods)
 - [Nested objects](#nested-objects)
+- [Nested targets](#nested-targets)
 - [Lists and arrays](#lists-and-arrays)
 - [Null and undefined](#null-and-undefined)
 - [Class instances](#class-instances)
 - [Value mappings](#value-mappings)
-- [Planned](#planned)
+- [Update mapping](#update-mapping)
+- [Several sources](#several-sources)
+- [Inverse mapping](#inverse-mapping)
+- [Union sources](#union-sources)
 
 ## The mapper
 
@@ -53,6 +57,7 @@ fields need none: see [Finding a method by its types](#finding-a-method-by-its-t
 | Null/undefined mismatch               | Bridge it automatically when the underlying types match.                      |
 | Array of scalars                      | Copy into a new array automatically.                                          |
 | `@map target = source`                | Take another source field, or a path into one: `@map city = address.city`.    |
+| `@map address.city = source`          | Fill a nested target: `address` is built from the rules on its fields.        |
 | `@map target = method(source)`        | Name the method yourself: a converter or a mapping method on this mapper.     |
 | `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.              |
 | `@map target = method(.)`             | Map the field from the whole source.                                          |
@@ -63,6 +68,7 @@ fields need none: see [Finding a method by its types](#finding-a-method-by-its-t
 | `@ignore target`                      | Leave an optional target out on purpose.                                      |
 | `@ignore *`                           | Leave out every target without a source that can do without one.              |
 | `@inverse method`                     | Reuse a sibling method's renames the other way round.                         |
+| `@patch`                              | On an update method: an undefined source leaves the field alone.              |
 | `@map target = param.field`           | With several sources: say which parameter a field comes from.                 |
 | Source-only field                     | Exclude it from the result.                                                   |
 
@@ -77,8 +83,11 @@ does not: it is copied, so the target never shares the source's list.
 
 An unknown target field, a missing source field, a method that does not exist, two
 rules for one field or an incompatible type fails the build with a source location.
-Field names inside rules are checked by MapperGen rather than by TypeScript, so they
-have no editor autocomplete or rename support.
+So does a rule that changes nothing: `@map id = id` where `id` is copied anyway, a
+`@map . = owner` no target field reads from, or an `@inverse` of a method without
+renames. A rule that is there is a rule that does something. Field names inside rules
+are checked by MapperGen rather than by TypeScript; the
+[editor plugin](editor-support.md) gives them completion and rename.
 
 `@ignore` leaves a target field out of the result. The target has to be fine without
 a value: an optional field, or on a class target a field with an initializer or a
@@ -308,6 +317,50 @@ the target decides what appears instead, following the table under
 [Null and undefined](#null-and-undefined). One difference from a direct copy: an
 optional target mapped by a method is omitted even when it also allows `null`.
 
+## Nested targets
+
+The other way round from flattening: a flat source fills a nested target. A rule
+whose target is a path, `@map address.city = city`, builds `address` from rules on
+its fields, without a method for it:
+
+```ts
+interface Row {
+	id: string;
+	city: string;
+	zip: string;
+	street: string;
+}
+interface Dto {
+	id: string;
+	address: { city: string; zip: string; street: string };
+}
+
+/** @mapper */
+export abstract class UserMapping {
+	/** @map address.city = city */
+	abstract toDto(source: Row): Dto;
+}
+```
+
+One rule is enough to say that `address` is built here. Its other fields follow the
+rules a top-level field follows: `zip` and `street` are copied from the source fields
+of the same name, a field with a different type finds the method for its types, and
+a required field with no source is an error naming the path, `address.zip`. Every
+rule works on a nested path: `@map address.country = "DK"`,
+`@default address.zip = "0000"`, `@ignore address.note`, a converter with
+`@map address.geo.lat = toText(lat)`, and paths as deep as the target goes. A nested
+target is built whenever its method runs, also when it is optional.
+
+A nested target that is a class is not built this way, since its constructor and
+fields are its own business: map it with a method, `@map address = toAddress(.)`. A
+field cannot have both a rule of its own and rules for its fields; keep one.
+
+In an [update](#update-mapping), a nested object that is always there is filled in
+place, field by field, like the target itself, so its other fields and identity are
+kept. An optional or nullable nested object is built fresh, since there may be
+nothing to fill. `@inverse` mirrors a nested path both ways: `@map city =
+address.city` on `toDto` gives `@map address.city = city` to the way back.
+
 ## Lists and arrays
 
 An array of scalars is copied without a rule. The result is always a new array, so
@@ -355,6 +408,17 @@ round, is an error. `readonly T[]` and `ReadonlyArray<T>` work on either side. A
 list mapping method is an ordinary mapping method, so a field may use one: a method
 that takes the whole list is preferred over mapping element by element, whether found
 or named. A converter that takes one element is applied per element the same way.
+
+A list mapping method that returns `void` is an **update**: it replaces the contents
+of the target array in place, so whoever holds the array sees the new elements:
+
+```ts
+abstract update(target: UserDto[], source: readonly UserRow[]): void;
+```
+
+The elements are mapped as the returning form would map them, then the array is
+emptied and refilled. Only a mutable array can be filled in place; a `readonly`
+array, a `Set`, a `Map` or a record has to be returned instead.
 
 A tuple is not a collection: each position has its own type and is settled on its
 own, copied or mapped by the method for its types, the way a field is. `[UserRow,
@@ -537,8 +601,40 @@ somewhere else.
 
 A class target is updated in place, so its identity, private fields and methods are
 kept. `@ignore` works for any field of an update, not only optional ones; the field
-keeps what it had. Lists and values are not updated in place: a method between two
-arrays or two literal unions has to return its result.
+keeps what it had. An update between two arrays replaces the array's contents, see
+[Lists and arrays](#lists-and-arrays); values are not updated in place, a method
+between two literal unions returns its result.
+
+### Patches
+
+A PATCH body means something else by an absent field: leave it alone. `@patch` on an
+update method says so. A target field whose source is `undefined`, absent or
+explicitly so, is not touched; `null` still clears it, the way the target allows,
+and a field whose source cannot be undefined is assigned as in any update:
+
+```ts
+interface UserPatch {
+	name?: string;
+	nickname?: string | null;
+}
+
+/** @mapper */
+export abstract class UserMapping {
+	/**
+	 * @patch
+	 * @ignore id
+	 */
+	abstract patch(target: UserRow, source: UserPatch): void;
+}
+```
+
+`patch(row, {})` changes nothing; `patch(row, { nickname: null })` removes the
+nickname and leaves the name. A converter named for a field is called only when the
+field is there, and a method whose result decides whether the field appears is
+computed inside that check. A `@default` only applies to `null` in a patch, so one
+on a source that cannot be `null` is reported as never used. A nested target that is
+always there is patched field by field; an optional one is built fresh and needs its
+sources.
 
 An update method is never picked up when a field looks for a method by its types,
 and cannot be named in a rule; it is called from your code.
@@ -598,12 +694,15 @@ export abstract class ExpenseMapping {
 
 `toRow` gets `@map amountCents = amount` from its sibling. Converters are not
 mirrored: a converter runs one way, so the field finds the one for the way back by
-its types, or you name it. Only renames are inherited; a constant, a nested path, a
-flattening, a default or an ignore says something about one direction only and stays
-where it was written. A rule the inverse method writes itself wins over an inherited
-one, and the method still has to cover every target, with errors reported on the
-`@inverse` line when an inherited rename does not fit. Value mapping methods mirror
-their values the same way: `@map Done = COMPLETED` on `toStatus` gives
+its types, or you name it. Only renames are inherited, nested on either side:
+`@map city = address.city` comes back as `@map address.city = city`. A constant, a
+flattening, a default, an ignore or a path into one of several parameters says
+something about one direction only and stays where it was written. A rule the
+inverse method writes itself wins over an inherited one, also when the two meet at
+different depths, and the method still has to cover every target, with errors
+reported on the `@inverse` line when an inherited rename does not fit. An `@inverse`
+of a method with nothing to mirror is an error. Value mapping methods mirror their
+values the same way: `@map Done = COMPLETED` on `toStatus` gives
 `@map COMPLETED = Done` to an `@inverse toStatus` method.
 
 ## Union sources
@@ -634,13 +733,3 @@ produced by the member methods. A field of a union type finds such a method like
 other, so a `shape: Shape` field maps through `toDto` without a rule. Members whose
 discriminant is a TypeScript `enum` are not supported yet; declare the values as
 literals.
-
-## Planned
-
-The grammar below is decided but not implemented. It is listed so that today's
-rules are written in a way that stays valid.
-
-- **Nested target paths.** `@map address.city = city` fills a nested target. It is
-  reported as not supported yet; source paths such as `address.city` already work.
-- **Updating lists.** An update method between two arrays is reported as not
-  supported yet.
