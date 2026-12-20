@@ -1,0 +1,503 @@
+// A tsserver plugin: mapping errors, completions and renames inside rule tags, without a build.
+import type TypeScript from '@typescript/typescript6';
+
+import { analyze } from './compiler/analyze.js';
+import { createDiagnostics, type DiagnosticEntry } from './compiler/diagnostics.js';
+import { hasModifier, isMapper, jsDocTags } from './compiler/syntax.js';
+
+type TS = typeof TypeScript;
+const RULE_TAGS = new Set(['map', 'default', 'ignore', 'inverse']);
+const ERROR_CODE = 70001;
+/** `target = method(source)` or `target = source`, with the position of each part. */
+const RULE = /^(\S+)\s*=\s*(?:([\w$]+(?:\.[\w$]+)?)\s*\(\s*(\S*?)\s*\)|(\S*))\s*$/d;
+
+/** A rule tag on a mapping method, with where its text sits in the file. */
+interface RuleSite {
+	method: TypeScript.MethodDeclaration;
+	mapperClass: TypeScript.ClassDeclaration;
+	tag: TypeScript.JSDocTag;
+	name: string;
+	text: string;
+	/** Offset of `text` in the file. */
+	start: number;
+	/** The end of the line the rule is on, where the cursor may still be writing it. */
+	end: number;
+}
+
+/** A dotted path in a rule, split into its segments and their offsets in the file. */
+interface Segment {
+	name: string;
+	start: number;
+}
+
+function init(modules: { typescript: TS }): {
+	create(info: TypeScript.server.PluginCreateInfo): TypeScript.LanguageService;
+} {
+	const ts = modules.typescript;
+
+	function create(info: TypeScript.server.PluginCreateInfo): TypeScript.LanguageService {
+		const service = info.languageService;
+		const log = (message: string): void =>
+			info.project.projectService.logger.info(`[mappergen] ${message}`);
+		const [major] = (ts.version ?? '0').split('.').map(Number);
+		if (!major || major < 5) {
+			log(`TypeScript ${ts.version} is too old for the plugin; it needs 5.0 or later.`);
+			return service;
+		}
+
+		const proxy: TypeScript.LanguageService = Object.create(null);
+		for (const key of Object.keys(service) as (keyof TypeScript.LanguageService)[]) {
+			const member = service[key] as unknown;
+			(proxy as unknown as Record<string, unknown>)[key] =
+				typeof member === 'function'
+					? (...args: unknown[]) => (member as Function).apply(service, args)
+					: member;
+		}
+
+		// One analysis per program: the editor asks file by file, the generator answers for all.
+		let analyzedProgram: TypeScript.Program | undefined;
+		let analyzed: readonly DiagnosticEntry[] = [];
+		function entriesOf(program: TypeScript.Program): readonly DiagnosticEntry[] {
+			if (program === analyzedProgram) return analyzed;
+			const roots = program
+				.getSourceFiles()
+				.filter(
+					(file) =>
+						!file.isDeclarationFile &&
+						!file.fileName.includes('/node_modules/') &&
+						file.text.includes('@map'),
+				)
+				.map((file) => file.fileName);
+			const diagnostics = createDiagnostics();
+			try {
+				if (roots.length) analyze(ts, program, roots, diagnostics);
+			} catch (error) {
+				log(`analysis failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			analyzedProgram = program;
+			analyzed = diagnostics.entries;
+			return analyzed;
+		}
+
+		proxy.getSemanticDiagnostics = (fileName) => {
+			const prior = service.getSemanticDiagnostics(fileName);
+			const program = service.getProgram();
+			const file = program?.getSourceFile(fileName);
+			if (!program || !file || !file.text.includes('@map')) return prior;
+			const own = entriesOf(program)
+				.filter((entry) => entry.fileName === file.fileName)
+				.map((entry): TypeScript.Diagnostic => ({
+					file,
+					start: entry.start,
+					length: entry.length,
+					messageText: entry.message,
+					category: ts.DiagnosticCategory.Error,
+					code: ERROR_CODE,
+					source: 'mappergen',
+				}));
+			return own.length ? [...prior, ...own] : prior;
+		};
+
+		/** The rule tags of every mapping method in a file. */
+		function ruleSites(file: TypeScript.SourceFile): RuleSite[] {
+			const sites: RuleSite[] = [];
+			for (const statement of file.statements) {
+				if (!ts.isClassDeclaration(statement) || !isMapper(ts, statement)) continue;
+				for (const member of statement.members) {
+					if (
+						!ts.isMethodDeclaration(member) ||
+						!hasModifier(ts, member, ts.SyntaxKind.AbstractKeyword)
+					)
+						continue;
+					for (const tag of jsDocTags(ts, member)) {
+						const name = tag.tagName.text;
+						if (
+							!RULE_TAGS.has(name) ||
+							(tag.comment !== undefined && typeof tag.comment !== 'string')
+						)
+							continue;
+						// A rule is the rest of the tag's line, after the tag name and the spaces that follow it.
+						const after = file.text.slice(tag.tagName.end, tag.end);
+						const leading = /^[ \t]*/.exec(after)![0].length;
+						const start = tag.tagName.end + leading;
+						const line = after.slice(leading).split('\n')[0]!;
+						const text = line.trimEnd();
+						sites.push({
+							method: member,
+							mapperClass: statement,
+							tag,
+							name,
+							text,
+							start,
+							end: start + line.length,
+						});
+					}
+				}
+			}
+			return sites;
+		}
+
+		function segmentsOf(path: string, start: number): Segment[] {
+			if (path === '.' || path === '' || path === '*') return [];
+			const segments: Segment[] = [];
+			let offset = 0;
+			for (const name of path.split('.')) {
+				segments.push({ name, start: start + offset });
+				offset += name.length + 1;
+			}
+			return segments;
+		}
+
+		interface MethodTypes {
+			sources: { name: string; type: TypeScript.Type }[];
+			target: TypeScript.Type | undefined;
+		}
+
+		/** What a method maps from and to, read the way the generator reads a signature. */
+		function typesOf(
+			checker: TypeScript.TypeChecker,
+			method: TypeScript.MethodDeclaration,
+		): MethodTypes {
+			const signature = checker.getSignatureFromDeclaration(method);
+			if (!signature) return { sources: [], target: undefined };
+			const parameters = signature.parameters.map((parameter) => ({
+				name: parameter.name,
+				type: checker.getTypeOfSymbol(parameter),
+			}));
+			const returned = checker.getReturnTypeOfSignature(signature);
+			const update = Boolean(returned.flags & ts.TypeFlags.Void) && parameters.length > 1;
+			return {
+				sources: update ? parameters.slice(1) : parameters,
+				target: update ? parameters[0]?.type : returned,
+			};
+		}
+
+		/** Walk a source path to the type each segment reads, as far as the types go. */
+		function walk(
+			checker: TypeScript.TypeChecker,
+			types: MethodTypes,
+			segments: readonly string[],
+		): (TypeScript.Symbol | undefined)[] {
+			const symbols: (TypeScript.Symbol | undefined)[] = [];
+			let current: TypeScript.Type | undefined;
+			let index = 0;
+			const [first] = segments;
+			const named =
+				types.sources.length > 1 ? types.sources.find((s) => s.name === first) : undefined;
+			if (named) {
+				symbols.push(undefined);
+				current = named.type;
+				index = 1;
+			} else if (types.sources.length === 1) current = types.sources[0]!.type;
+			else if (first !== undefined) {
+				current = types.sources.find((s) =>
+					checker.getPropertyOfType(checker.getNonNullableType(s.type), first),
+				)?.type;
+			}
+			for (; index < segments.length; index++) {
+				const property =
+					current &&
+					checker.getPropertyOfType(checker.getNonNullableType(current), segments[index]!);
+				symbols.push(property);
+				current = property && checker.getTypeOfSymbol(property);
+			}
+			return symbols;
+		}
+
+		/** The property symbols a rule names, with where each is written. */
+		function referencesIn(
+			checker: TypeScript.TypeChecker,
+			site: RuleSite,
+		): { symbol: TypeScript.Symbol; start: number; length: number }[] {
+			const found: { symbol: TypeScript.Symbol; start: number; length: number }[] = [];
+			const types = typesOf(checker, site.method);
+			const add = (symbol: TypeScript.Symbol | undefined, segment: Segment): void => {
+				if (symbol) found.push({ symbol, start: segment.start, length: segment.name.length });
+			};
+			const targetSegments = (path: string, start: number): void => {
+				const [only] = segmentsOf(path, start);
+				if (only && types.target && !/^["'\d-]/.test(only.name))
+					add(checker.getPropertyOfType(types.target, only.name), only);
+			};
+			const sourceSegments = (path: string, start: number): void => {
+				if (/^["'\d-]|^(true|false|null)$/.test(path)) return;
+				const segments = segmentsOf(path, start);
+				walk(
+					checker,
+					types,
+					segments.map((s) => s.name),
+				).forEach((symbol, index) => add(symbol, segments[index]!));
+			};
+			if (site.name === 'ignore' || site.name === 'default') {
+				const match = /^(\S+)/d.exec(site.text);
+				if (match?.indices?.[1]) targetSegments(match[1]!, site.start + match.indices[1][0]);
+				return found;
+			}
+			if (site.name !== 'map') return found;
+			const match = RULE.exec(site.text);
+			const indices = match?.indices;
+			if (!match || !indices) return found;
+			targetSegments(match[1]!, site.start + indices[1]![0]);
+			const sourceGroup = match[3] !== undefined ? 3 : 4;
+			const source = match[sourceGroup];
+			if (source) sourceSegments(source, site.start + indices[sourceGroup]![0]);
+			return found;
+		}
+
+		function sameProperty(a: TypeScript.Symbol, b: TypeScript.Symbol): boolean {
+			if (a === b) return true;
+			const declarations = new Set(a.declarations ?? []);
+			return (b.declarations ?? []).some((declaration) => declarations.has(declaration));
+		}
+
+		/** The property a rename at this position is about: a declaration or reference, or a rule segment. */
+		function propertyAt(
+			program: TypeScript.Program,
+			fileName: string,
+			position: number,
+		):
+			| {
+					symbol: TypeScript.Symbol;
+					declaration?: TypeScript.Node;
+					inRule?: { start: number; length: number };
+			  }
+			| undefined {
+			const checker = program.getTypeChecker();
+			const file = program.getSourceFile(fileName);
+			if (!file) return undefined;
+			for (const site of ruleSites(file)) {
+				if (position < site.start || position > site.end) continue;
+				const hit = referencesIn(checker, site).find(
+					(reference) =>
+						position >= reference.start && position <= reference.start + reference.length,
+				);
+				return hit
+					? { symbol: hit.symbol, inRule: { start: hit.start, length: hit.length } }
+					: undefined;
+			}
+			const token = tokenAt(file, position);
+			if (!token || !ts.isIdentifier(token)) return undefined;
+			let symbol = checker.getSymbolAtLocation(token);
+			if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+			if (!symbol || !(symbol.flags & (ts.SymbolFlags.Property | ts.SymbolFlags.Accessor)))
+				return undefined;
+			return { symbol, declaration: token };
+		}
+
+		function tokenAt(file: TypeScript.SourceFile, position: number): TypeScript.Node | undefined {
+			function find(node: TypeScript.Node): TypeScript.Node | undefined {
+				if (position < node.getStart(file) || position > node.end) return undefined;
+				return ts.forEachChild(node, find) ?? node;
+			}
+			return find(file);
+		}
+
+		/** Every rule segment in the program that names the property. */
+		function ruleLocations(
+			program: TypeScript.Program,
+			symbol: TypeScript.Symbol,
+		): TypeScript.RenameLocation[] {
+			const checker = program.getTypeChecker();
+			const locations: TypeScript.RenameLocation[] = [];
+			for (const file of program.getSourceFiles()) {
+				if (file.isDeclarationFile || !file.text.includes('@map')) continue;
+				for (const site of ruleSites(file))
+					for (const reference of referencesIn(checker, site))
+						if (sameProperty(reference.symbol, symbol))
+							locations.push({
+								fileName: file.fileName,
+								textSpan: { start: reference.start, length: reference.length },
+							});
+			}
+			return locations;
+		}
+
+		proxy.getRenameInfo = (fileName, position, preferences) => {
+			const prior = service.getRenameInfo(fileName, position, preferences);
+			if (prior.canRename) return prior;
+			const program = service.getProgram();
+			const hit = program && propertyAt(program, fileName, position);
+			if (!hit?.inRule) return prior;
+			return {
+				canRename: true,
+				displayName: hit.symbol.name,
+				fullDisplayName: hit.symbol.name,
+				kind: ts.ScriptElementKind.memberVariableElement,
+				kindModifiers: '',
+				triggerSpan: hit.inRule,
+			};
+		};
+
+		proxy.findRenameLocations = (
+			fileName,
+			position,
+			findInStrings,
+			findInComments,
+			preferences,
+		) => {
+			const rename = (file: string, at: number): readonly TypeScript.RenameLocation[] | undefined =>
+				service.findRenameLocations(
+					file,
+					at,
+					findInStrings,
+					findInComments,
+					preferences as TypeScript.UserPreferences,
+				);
+			const program = service.getProgram();
+			const hit = program && propertyAt(program, fileName, position);
+			if (!program || !hit) return rename(fileName, position);
+			if (hit.inRule) {
+				// From inside a rule, rename the property itself; its own locations come from the declaration.
+				const declaration = hit.symbol.declarations?.find(
+					(node): node is TypeScript.Declaration & { name: TypeScript.Identifier } =>
+						'name' in node &&
+						node.name !== undefined &&
+						ts.isIdentifier(node.name as TypeScript.Node),
+				);
+				const own = declaration
+					? (rename(declaration.getSourceFile().fileName, declaration.name.getStart()) ?? [])
+					: [];
+				return [...own, ...ruleLocations(program, hit.symbol)];
+			}
+			const prior = rename(fileName, position);
+			return prior ? [...prior, ...ruleLocations(program, hit.symbol)] : prior;
+		};
+
+		proxy.getCompletionsAtPosition = (fileName, position, options, formatting) => {
+			const prior = service.getCompletionsAtPosition(fileName, position, options, formatting);
+			const program = service.getProgram();
+			const file = program?.getSourceFile(fileName);
+			if (!program || !file || !file.text.includes('@map')) return prior;
+			const site = ruleSites(file).find(
+				(candidate) => position >= candidate.start && position <= candidate.end,
+			);
+			if (!site) return prior;
+			const names = completionsFor(
+				program.getTypeChecker(),
+				site,
+				file.text.slice(site.start, position),
+			);
+			if (!names.length) return prior;
+			return {
+				isGlobalCompletion: false,
+				isMemberCompletion: false,
+				isNewIdentifierLocation: false,
+				entries: names.map(({ name, kind }) => ({
+					name,
+					kind,
+					kindModifiers: '',
+					sortText: '0',
+				})),
+			};
+		};
+
+		/** The names that fit at the end of the rule text written so far. */
+		function completionsFor(
+			checker: TypeScript.TypeChecker,
+			site: RuleSite,
+			written: string,
+		): { name: string; kind: TypeScript.ScriptElementKind }[] {
+			const field = ts.ScriptElementKind.memberVariableElement;
+			const methodKind = ts.ScriptElementKind.memberFunctionElement;
+			const classKind = ts.ScriptElementKind.classElement;
+			const types = typesOf(checker, site.method);
+			const fieldsOf = (type: TypeScript.Type | undefined) =>
+				type
+					? checker
+							.getPropertiesOfType(checker.getNonNullableType(type))
+							.filter((property) => !(property.flags & ts.SymbolFlags.Method))
+							.map((property) => ({ name: property.name, kind: field }))
+					: [];
+			const methodsOf = (mapperClass: TypeScript.ClassDeclaration, abstractOnly: boolean) =>
+				mapperClass.members
+					.filter(
+						(member): member is TypeScript.MethodDeclaration =>
+							ts.isMethodDeclaration(member) &&
+							ts.isIdentifier(member.name) &&
+							member !== site.method &&
+							(!abstractOnly || hasModifier(ts, member, ts.SyntaxKind.AbstractKeyword)),
+					)
+					.map((member) => ({
+						name: (member.name as TypeScript.Identifier).text,
+						kind: methodKind,
+					}));
+			const otherMappers = () => {
+				const mappers: { name: string; kind: TypeScript.ScriptElementKind }[] = [];
+				for (const other of program!.getSourceFiles()) {
+					if (other.isDeclarationFile || !other.text.includes('@mapper')) continue;
+					for (const statement of other.statements)
+						if (
+							ts.isClassDeclaration(statement) &&
+							statement.name &&
+							isMapper(ts, statement) &&
+							statement !== site.mapperClass
+						)
+							mappers.push({ name: statement.name.text, kind: classKind });
+				}
+				return mappers;
+			};
+			const mapperNamed = (name: string): TypeScript.ClassDeclaration | undefined => {
+				for (const other of program!.getSourceFiles())
+					for (const statement of other.statements)
+						if (
+							ts.isClassDeclaration(statement) &&
+							statement.name?.text === name &&
+							isMapper(ts, statement)
+						)
+							return statement;
+				return undefined;
+			};
+			/** Fields reachable from a source path prefix such as `address.` or `viewer.org.`. */
+			const sourceFields = (prefix: string) => {
+				const segments = prefix.split('.');
+				segments.pop();
+				if (!segments.length) {
+					const roots =
+						types.sources.length > 1
+							? types.sources.map((source) => ({ name: source.name, kind: field }))
+							: [];
+					return [...roots, ...types.sources.flatMap((source) => fieldsOf(source.type))];
+				}
+				const symbols = walk(checker, types, segments);
+				const last = symbols[symbols.length - 1];
+				if (last) return fieldsOf(checker.getTypeOfSymbol(last));
+				const named =
+					types.sources.length > 1 && segments.length === 1
+						? types.sources.find((s) => s.name === segments[0])
+						: undefined;
+				return named ? fieldsOf(named.type) : [];
+			};
+
+			const program = service.getProgram();
+			if (site.name === 'inverse')
+				return written.includes(' ') ? [] : methodsOf(site.mapperClass, true);
+			const equals = written.indexOf('=');
+			if (equals < 0) {
+				if (/\s\S*$/.test(written) || written.includes('.')) return [];
+				return [
+					...(site.name === 'ignore' ? [{ name: '*', kind: field }] : []),
+					...fieldsOf(types.target),
+				];
+			}
+			if (site.name !== 'map') return [];
+			const rhs = written.slice(equals + 1).trimStart();
+			const open = rhs.indexOf('(');
+			if (open >= 0) return sourceFields(rhs.slice(open + 1).trimStart());
+			if (rhs.includes(' ')) return [];
+			const dot = rhs.lastIndexOf('.');
+			if (dot >= 0) {
+				const qualifier = rhs.slice(0, dot);
+				const mapper = !qualifier.includes('.') && mapperNamed(qualifier);
+				if (mapper) return methodsOf(mapper, true);
+				return sourceFields(rhs);
+			}
+			return [...sourceFields(rhs), ...methodsOf(site.mapperClass, false), ...otherMappers()];
+		}
+
+		return proxy;
+	}
+
+	return { create };
+}
+
+export = init;

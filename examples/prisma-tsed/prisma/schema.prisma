@@ -1,0 +1,46 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ExpenseStatus {
+  ACTIVE
+  COMPLETED
+  CANCELLED
+}
+
+model Organisation {
+  id       String    @id @default(uuid())
+  name     String
+  users    User[]
+  expenses Expense[]
+}
+
+model User {
+  id             String       @id @default(uuid())
+  email          String       @unique
+  passwordHash   String
+  firstName      String
+  lastName       String
+  createdAt      DateTime     @default(now())
+  organisationId String
+  organisation   Organisation @relation(fields: [organisationId], references: [id])
+  expenses       Expense[]
+}
+
+model Expense {
+  id             String        @id @default(uuid())
+  amountCents    Int
+  currency       String        @default("DKK")
+  note           String?
+  status         ExpenseStatus @default(ACTIVE)
+  createdAt      DateTime      @default(now())
+  userId         String
+  user           User          @relation(fields: [userId], references: [id])
+  organisationId String
+  organisation   Organisation  @relation(fields: [organisationId], references: [id])
+}

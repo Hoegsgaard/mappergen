@@ -188,6 +188,8 @@ const runtime = require('mappergen');
 assert.equal(typeof runtime.getMapper, 'function');
 assert.match(require.resolve('mappergen'), /dist[\\/]cjs[\\/]runtime\.js$/);
 assert.match(require.resolve('mappergen/register'), /dist[\\/]register\.cjs$/);
+assert.match(require.resolve('mappergen/language-service'), /dist[\\/]cjs[\\/]language-service\.cjs$/);
+assert.equal(typeof require('mappergen/language-service'), 'function');
 `,
 		);
 		run(process.execPath, ['run.cjs'], cjs);

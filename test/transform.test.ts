@@ -146,6 +146,31 @@ test('CLI validates without writing files', (t) => {
 	assert.deepEqual(readdirSync(f.dir).sort(), before);
 });
 
+test('CLI --inspect prints the generated TypeScript, or writes it under a folder to read', (t) => {
+	// Arrange
+	const f = fixture(t);
+	const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+	const out = join(f.dir, 'generated');
+
+	// Act
+	const printed = spawnSync(process.execPath, [cli, '--project', f.project, '--inspect'], {
+		encoding: 'utf8',
+	});
+	const written = spawnSync(process.execPath, [cli, '--project', f.project, '--inspect', out], {
+		encoding: 'utf8',
+	});
+
+	// Assert
+	assert.equal(printed.status, 0, printed.stderr);
+	assert.match(printed.stdout, /\/\/ ===== .*SensorMapping\.ts\n/);
+	assert.match(printed.stdout, /source\["/);
+	assert.equal(written.status, 0, written.stderr);
+	const file = join(out, 'SensorMapping.ts');
+	assert.match(written.stdout, new RegExp(`Wrote ${file.replace(/[\\/]/g, '.')}`));
+	assert.match(readFileSync(file, 'utf8'), /source\["/);
+	assert.ok(!readdirSync(f.dir).includes('dist'));
+});
+
 for (const args of [['--check'], ['--typescript'], ['--project'], ['--project', '--validate']]) {
 	test(`CLI rejects invalid arguments: ${args.join(' ')}`, () => {
 		// Arrange

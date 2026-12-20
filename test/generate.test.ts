@@ -4397,3 +4397,25 @@ export abstract class Mapper {
 	// Act & Assert
 	assert.throws(() => generate(ts, f.project), /readonly and cannot be updated/);
 });
+
+test('ambient module declarations from the project are in scope', async (t) => {
+	// Arrange: a stand-in for a generated client, declared in a .d.ts the tsconfig includes.
+	const f = fixture(
+		t,
+		`import type { Row } from 'orm';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): { id: string };
+}`,
+	);
+	writeFileSync(
+		join(f.dir, 'orm.d.ts'),
+		`declare module 'orm' { export interface Row { id: string; secret: string } }`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ id: '1', secret: 'x' }), { id: '1' });
+});

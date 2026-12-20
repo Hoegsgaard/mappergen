@@ -54,4 +54,14 @@ npx mappergen --validate
 
 Run this before your normal `tsc --noEmit` check. TypeScript alone sees the abstract
 mappers; it does not generate or validate the missing method implementations.
-Validation happens in memory and writes no source files.
+Validation happens in memory and writes no source files. `mappergen --inspect` prints
+the generated code when an error message is not enough.
+
+## The editor shows nothing
+
+The [editor plugin](editor-support.md) runs inside the TypeScript server the editor
+uses. If no mapping errors or completions appear, the editor is running its own
+TypeScript rather than the workspace's: in VS Code, run **TypeScript: Select
+TypeScript Version** and choose the workspace version. The tsserver log, under
+**TypeScript: Open TS Server log**, shows a `[mappergen]` line when the plugin loads
+and when it skips a TypeScript older than 5.0.

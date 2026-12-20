@@ -12,7 +12,10 @@ const INVALID_IGNORE_DEPRECATIONS = 5103;
 export interface LoadedProject {
 	parsed: TypeScript.ParsedCommandLine;
 	program: TypeScript.Program;
+	/** The files that can hold a mapper. */
 	roots: readonly string[];
+	/** The project's own declaration files, in the program for the ambient modules they declare. */
+	declarations: readonly string[];
 }
 
 interface CachedFile {
@@ -106,14 +109,15 @@ export function loadProject(
 	const roots = parsed.fileNames.filter(
 		(file) => !file.endsWith('.d.ts') && /@map/.test(ts.sys.readFile(file) ?? ''),
 	);
+	const declarations = parsed.fileNames.filter((file) => file.endsWith('.d.ts'));
 	const program = ts.createProgram(
-		roots,
+		[...roots, ...declarations],
 		parsed.options,
 		createHost(ts, parsed.options, cache),
 		cache?.program,
 	);
 	if (cache) cache.program = program;
-	return { parsed, program, roots };
+	return { parsed, program, roots, declarations };
 }
 
 /** A host that serves the generated code in place of the handwritten mapper files. */

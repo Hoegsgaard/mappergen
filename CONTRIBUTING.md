@@ -93,9 +93,15 @@ releases are managed by the project maintainer.
 - `src/hooks.ts`, `src/register.ts`, `src/register.cts`, `src/hooks-async.ts`: the Node
   module hooks behind `mappergen/register`, with `src/compiler/transpile.ts` compiling
   generated code for them and for `--emit`.
-- `scripts/build.mjs`: the build, including the CommonJS copy of the runtime.
-- `src/cli.ts`: command-line validation and `--emit`.
-- `test/`: compiler, diagnostics, runtime, CLI, source map and integration tests.
+- `src/language-service.cts`: the tsserver plugin, built as CommonJS next to a CommonJS
+  copy of the compiler in `dist/cjs`; diagnostics, completion and rename inside rules.
+- `scripts/build.mjs`: the build, including the CommonJS copies of the runtime, the
+  compiler and the plugin. `scripts/bench.mjs` times generated against handwritten code.
+- `src/cli.ts`: command-line validation, `--emit` and `--inspect`.
+- `examples/`: three projects typechecked and validated by `npm run verify`; the
+  framework ones carry stubs for the packages they would otherwise need.
+- `test/`: compiler, diagnostics, runtime, CLI, source map, language service and
+  integration tests.
   `helpers/fixture.ts` builds temporary projects and runs generated mappers;
   `api.types.ts` checks the emitted public declarations during test compilation.
 - `examples/basic/`: two mappers, one calling the other, and their usage.

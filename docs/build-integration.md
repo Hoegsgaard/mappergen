@@ -81,6 +81,13 @@ their source maps at the handwritten files. Only mapper files are written; the r
 of the output is untouched. A tsconfig with `noEmit` is refused, with a pointer to the
 one the build uses.
 
+## Reading the generated code
+
+`mappergen --inspect` prints the generated TypeScript for every mapper file, and
+`mappergen --inspect generated/` writes it under that folder, laid out like the
+project. It is there to read, in a review or when a rule does not do what you
+expected; no build reads it, so it belongs in `.gitignore` or nowhere at all.
+
 ## Node without a bundler
 
 For a process that runs TypeScript directly, `mappergen/register` generates the

@@ -72,6 +72,10 @@
 			"import": "./dist/register.js",
 			"require": "./dist/register.cjs"
 		},
+		"./language-service": {
+			"types": "./dist/cjs/language-service.d.cts",
+			"require": "./dist/cjs/language-service.cjs"
+		},
 		"./package.json": "./package.json"
 	},
 	"bin": {
@@ -88,14 +92,16 @@
 	"scripts": {
 		"build": "node scripts/build.mjs",
 		"typecheck": "tsc6 -p tsconfig.json",
-		"typecheck:example": "tsc6 -p examples/basic/tsconfig.json",
-		"check": "npm run build && npm run typecheck:example && node dist/cli.js --project examples/basic/tsconfig.json --validate",
+		"typecheck:example": "tsc6 -p examples/basic/tsconfig.json && tsc6 -p examples/prisma-tsed/tsconfig.json && tsc6 -p examples/nest/tsconfig.json",
+		"validate:example": "node dist/cli.js --project examples/basic/tsconfig.json --validate && node dist/cli.js --project examples/prisma-tsed/tsconfig.json --validate && node dist/cli.js --project examples/nest/tsconfig.json --validate",
+		"check": "npm run build && npm run typecheck:example && npm run validate:example",
+		"bench": "node scripts/bench.mjs",
 		"pretest": "npm run build && tsc6 -p tsconfig.test.json",
 		"test": "node --test .test-dist/*.test.js",
 		"prepare": "npm run build",
 		"format": "prettier --write .",
 		"format:check": "prettier --check .",
-		"verify": "npm run format:check && npm test && npm run typecheck:example && node dist/cli.js --project examples/basic/tsconfig.json --validate"
+		"verify": "npm run format:check && npm test && npm run typecheck:example && npm run validate:example"
 	},
 	"dependencies": {
 		"@jridgewell/remapping": "^2.3.5",

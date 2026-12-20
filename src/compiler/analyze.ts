@@ -65,6 +65,8 @@ interface Flattened {
 /** The rules one target field carries. */
 interface FieldRules {
 	map?: Extract<Rule, { kind: 'map' }>;
+	/** Where the map rule is written, for errors about it. */
+	mapTag?: TypeScript.JSDocTag;
 	default?: string;
 }
 
@@ -242,6 +244,7 @@ export function analyze(
 			const rules = entry(name);
 			if (rules.map) fail(tag, `Duplicate rule for '${name}'.`);
 			rules.map = rule;
+			rules.mapTag = tag;
 		}
 
 		for (const name of scope.ignored)
@@ -890,12 +893,14 @@ export function analyze(
 			fail(method, `Target '${property.name}' has an unsupported type.`);
 
 		const map = rules?.map;
+		// An error about a written rule points at the rule; the rest point at the method.
+		const at = rules?.mapTag ?? method;
 		if (map?.source.kind === 'literal') {
 			if (rules?.default !== undefined)
-				fail(method, `Field '${property.name}' is a constant and takes no @default.`);
+				fail(at, `Field '${property.name}' is a constant and takes no @default.`);
 			if (!checker.isTypeAssignableTo(literalTypeOf(map.source.text), targetType))
 				fail(
-					method,
+					at,
 					`Field '${property.name}': ${map.source.text} is not assignable to ${describe(targetType)}.`,
 				);
 			return { target: property.name, expression: { kind: 'literal', text: map.source.text } };
@@ -923,7 +928,7 @@ export function analyze(
 		}
 
 		// `.` or a bare parameter name maps from the whole value, which no field access or optionality applies to.
-		const { access, readType, symbol, root, fieldPath } = resolvePath(scope, path, method);
+		const { access, readType, symbol, root, fieldPath } = resolvePath(scope, path, at);
 		const sourceName = path.length ? path.join('.') : undefined;
 		const what = sourceName === undefined ? 'the source' : `field '${sourceName}'`;
 		// The declared type of a direct field, before optionality is read into it.

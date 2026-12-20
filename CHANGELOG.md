@@ -1,0 +1,50 @@
+# Changelog
+
+## Unreleased
+
+The first stable release. Everything below is relative to 0.3.1.
+
+### Breaking
+
+- One rule grammar: `@map target = source`, `@map target = method(source)`,
+  `@map target = Mapper.method(source)`, `@map . = method(.)` and `@ignore target`.
+  `@convert` and `@delegate` are gone; each reports the rule that replaces it.
+- A nested object or an array of objects is mapped by a mapping method or not at all;
+  copying it by reference was never safe and is now an error.
+- Requires TypeScript 6.0.2 or later for generation (`@typescript/typescript6`) and
+  Node 22.12, 24 or 26. The editor plugin runs on TypeScript 5.0 or later.
+- Vocabulary: a `@mapper` class is a mapper, an abstract method a mapping method, a
+  concrete method a converter. The words contract and delegate no longer appear.
+
+### Added
+
+- A field with a different type finds the one method whose types fit, on this mapper
+  or any other; ambiguity is an error naming the candidates.
+- Source paths (`@map city = address.city`), flattening (`@map . = address`),
+  constants (`@map kind = "user"`), defaults (`@default note = "none"`) and value
+  mappings between literal unions (`@map Done = COMPLETED`).
+- Update methods (`update(target, source): void`), several source parameters, inverse
+  mappings (`@inverse toDto`) and `@ignore *`.
+- Collections (`Set`, `Map`, records) mapped like arrays, tuples position by position,
+  discriminated union sources mapped member by member, and class targets whose
+  constructor takes the fields by name.
+- Every bundler through unplugin: `mappergen/vite`, `esbuild`, `rollup`, `webpack`,
+  `rspack` and `unplugin`. Plain `tsc` with `mappergen --emit`. Node hooks with
+  `--import mappergen/register` (and `-r` for CommonJS loaders). A CommonJS build of
+  the runtime, so `require('mappergen')` works, and `node10` resolution.
+- An incremental generator (`createGenerator`) that reuses programs between builds.
+- A language service plugin, `mappergen/language-service`, with errors, completion and
+  rename inside rules.
+- `mappergen --inspect [dir]` to read the generated code.
+- Examples for plain Node, Prisma with TS:ED, and NestJS; a comparison page, a
+  migration guide from AutoMapper TypeScript and a benchmark.
+
+### Fixed
+
+- Ambient module declarations from the project's own `.d.ts` files are in scope.
+- Properties of mapped types, such as Prisma payloads, resolve without a declaration.
+- Errors about a rule point at the rule's line, not only at the method.
+
+## 0.3.1 and earlier
+
+See the [GitHub releases](https://github.com/Hoegsgaard/mappergen/releases).

@@ -9,5 +9,6 @@
 		"outDir": "dist/cjs",
 		"declarationMap": false
 	},
-	"include": ["src/runtime.ts"]
+	"include": ["src/runtime.ts", "src/language-service.cts"],
+	"exclude": []
 }

@@ -57,7 +57,7 @@ export function createGenerator(ts: typeof TypeScript, project: string): Generat
 			typecheckOutputs(
 				ts,
 				parsed,
-				loaded.roots,
+				[...loaded.roots, ...loaded.declarations],
 				new Map([...mapped].map(([file, output]) => [file, output.code])),
 				cache,
 			);
