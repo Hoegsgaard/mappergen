@@ -28,12 +28,12 @@ after build transformation; calling it without transformation fails immediately.
 The mapper itself cannot be generic, extend another class, or declare a constructor
 or instance fields. Converters are concrete methods on it.
 
-A method's source and target must each be a concrete object shape, or an array on
-both sides for a [list mapping method](#lists-and-arrays). A union, tuple, index
-signature or call signature as the _whole_ source or target is rejected, and so is an
-empty target. Those types remain usable inside the shape: a scalar union such as
-`string | null` is an ordinary field, and anything MapperGen will not copy can still
-go through a converter.
+A method's source and target must each be a concrete object shape, or a collection
+on both sides for a [list mapping method](#lists-and-arrays). A source may also be a
+[discriminated union](#union-sources) of object shapes. A tuple or call signature as
+the _whole_ source or target is rejected, and so is an empty target. Those types
+remain usable inside the shape: a scalar union such as `string | null` is an ordinary
+field, and anything MapperGen will not copy can still go through a converter.
 
 ## Rules
 
@@ -311,6 +311,13 @@ the target never shares the source's list:
 abstract toDto(source: { tags: string[] }): { tags: string[] };
 ```
 
+`Set`, `Map` and records (`Record<string, T>` or an index signature) are collections
+too and follow every rule in this section: they are copied into new instances, their
+values are mapped by the method for the value types, and a mapping method may take
+one on both sides. A `Map`'s or record's keys are copied as they are, so they have to
+be scalars the target's key type accepts. A collection only ever maps to one of the
+same kind; turning a `Set` into an array is a converter's job.
+
 An array of objects takes a mapping method, exactly like a single nested object: the
 one method with the element's types is used, or the one you name. The method maps one
 element and MapperGen generates the loop:
@@ -343,10 +350,11 @@ list mapping method is an ordinary mapping method, so a field may use one: a met
 that takes the whole list is preferred over mapping element by element, whether found
 or named. A converter that takes one element is applied per element the same way.
 
-A tuple is not an array here. Copying `[string, number]` with a spread would produce
-`(string | number)[]`, which no longer fits the tuple, so a tuple field reports
-_needs an explicit rule_ and a tuple as the whole source or target is rejected as not
-being a concrete shape. Use a converter for one until tuples are supported.
+A tuple is not a collection: each position has its own type and is settled on its
+own, copied or mapped by the method for its types, the way a field is. `[UserRow,
+Date]` becomes `[UserDto, string]` through `toDto` and a `Date` converter. Both
+sides have to be fixed-length tuples of the same length; a tuple with optional or
+rest elements, or a tuple as the whole source or target, takes a converter.
 
 A whole array that may be `null` or `undefined` follows the same rules as any other
 field, under [Null and undefined](#null-and-undefined). An element that may be
@@ -405,19 +413,40 @@ import it needs. A source or target may also be an intersection of object shapes
 such as a database row joined with its relations. Named, default and namespace imports are supported. Use the class
 reference itself as the return type, rather than a type alias to the class.
 
-Class targets must be concrete and have a public constructor callable without
-arguments. Optional and default constructor parameters are allowed. Public data
-fields must be writable and still need source fields, even when initialized or
-optional, unless they are ignored with `@ignore`. When no converter is used and the
+Class targets must be concrete with a public constructor. A constructor callable
+without arguments is called that way. Otherwise its parameters are matched to the
+target's public fields by name, and each is passed the value mapped for that field,
+so a class with `readonly` fields or parameter properties is a target like any other:
+
+```ts
+export class UserDto {
+	constructor(
+		readonly id: string,
+		public name: string,
+		label: string,
+	) {
+		this.label = label.toUpperCase();
+	}
+	readonly label: string;
+	email?: string;
+}
+```
+
+`id`, `name` and `label` go through the constructor and `email` is assigned
+afterwards. A parameter without a field of its name, such as `constructor(data:
+Partial<UserDto>)`, is an error, as is an overloaded constructor without a form
+callable without arguments. A `readonly` field has to be a constructor parameter.
+Ignoring a field the constructor requires is an error; an optional parameter is
+passed `undefined`. Public data fields still need source fields, even when
+initialized or optional, unless they are ignored with `@ignore`. When no converter is used and the
 source value is absent, or is a `null`/`undefined` the field cannot hold, the
 matching optional target field retains the constructor's default rather than being
 overwritten. A real value is assigned normally, as is an `undefined` whose target
 type explicitly allows it.
 
-Constructor arguments and assignment to readonly fields or accessors are not
-supported. Constructors run before field assignment, so they cannot validate mapped
-values at construction time. Class methods and getters remain available after
-mapping, but do not run automatically to validate the result.
+Accessors are not assigned. Fields outside the constructor are assigned after it
+runs, so a constructor only sees the values it is passed. Class methods and getters
+remain available after mapping, but do not run automatically to validate the result.
 
 The `!` in `id!: string` declares that the field will be assigned after
 construction; MapperGen performs that assignment. Artificial default values are not
@@ -552,6 +581,35 @@ one, and the method still has to cover every target, with errors reported on the
 `@inverse` line when an inherited rename does not fit. Value mapping methods mirror
 their values the same way: `@map Done = COMPLETED` on `toStatus` gives
 `@map COMPLETED = Done` to an `@inverse toStatus` method.
+
+## Union sources
+
+A mapping method whose source is a union of object shapes with a discriminant, a
+field every member declares with a literal value of its own, maps each member with
+the method for it. The method is found by the member's types the way a field finds
+one, or named with the member's discriminant value on the left:
+
+```ts
+type Shape = Circle | Square; // both carry kind: 'circle' | 'square'
+
+/** @mapper */
+export abstract class ShapeMapping {
+	/** @map square = toBigSquare(.) */
+	abstract toDto(source: Shape): ShapeDto;
+
+	abstract toCircle(source: Circle): CircleDto;
+	abstract toSquare(source: Square): SquareDto;
+	toBigSquare(source: Square): SquareDto { ... }
+}
+```
+
+The generated body switches on the discriminant, so TypeScript checks that every
+member is handled. Each member's method has to produce the target type, which may
+itself be a union. The target decides nothing here: a union _target_ is only ever
+produced by the member methods. A field of a union type finds such a method like any
+other, so a `shape: Shape` field maps through `toDto` without a rule. Members whose
+discriminant is a TypeScript `enum` are not supported yet; declare the values as
+literals.
 
 ## Planned
 

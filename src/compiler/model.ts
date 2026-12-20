@@ -27,6 +27,9 @@ export type Rule =
 
 export type Empty = 'null' | 'undefined';
 
+/** The shapes a collection of values comes in; a tuple is not one, each position having its own type. */
+export type CollectionKind = 'array' | 'set' | 'map' | 'record';
+
 /** A generated value, independent of how it is printed. */
 export type Expr =
 	| { kind: 'source' }
@@ -36,8 +39,12 @@ export type Expr =
 	| { kind: 'item'; name: string }
 	| { kind: 'literal'; text: string }
 	| { kind: 'call'; callee: string; argument: Expr }
-	| { kind: 'spread'; argument: Expr }
-	| { kind: 'map'; argument: Expr; item: string; body: Expr }
+	/** The collection as a new instance of its kind. */
+	| { kind: 'copy'; of: CollectionKind; argument: Expr }
+	/** A new collection of the same kind, each value made by `body` from `item`. */
+	| { kind: 'map'; of: CollectionKind; argument: Expr; item: string; body: Expr }
+	| { kind: 'index'; from: Expr; index: number }
+	| { kind: 'tuple'; elements: Expr[] }
 	| { kind: 'coalesce'; argument: Expr; fallback: string }
 	| { kind: 'ifPresent'; test: Expr; then: Expr; otherwise: Expr }
 	| { kind: 'ifAbsent'; test: Expr; then: Expr; otherwise: Expr };
@@ -61,8 +68,21 @@ interface MethodRange {
 }
 
 export type MethodPlan =
-	| (MethodRange & { kind: 'object'; construct?: string; update?: boolean; fields: FieldPlan[] })
+	| (MethodRange & {
+			kind: 'object';
+			construct?: string;
+			/** Constructor arguments in order, for a class whose constructor takes the fields. */
+			args?: FieldPlan[];
+			update?: boolean;
+			fields: FieldPlan[];
+	  })
 	| (MethodRange & { kind: 'list'; expression: Expr })
+	/** A union source: each member goes to the method for it, chosen on the discriminant. */
+	| (MethodRange & {
+			kind: 'switch';
+			discriminant: string;
+			cases: { value: string; expression: Expr }[];
+	  })
 	| (MethodRange & { kind: 'values'; entries: [source: string, target: string][] });
 
 export interface MapperPlan {

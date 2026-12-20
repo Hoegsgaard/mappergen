@@ -457,7 +457,7 @@ export function analyze(
 		if (accepts(site.readType, parameter))
 			return { level: 0, whole: true, bridge: false, input: site.readType };
 		if (accepts(input, parameter)) return { level: 1, whole: true, bridge: true, input };
-		const element = types.elementTypeOf(input);
+		const element = types.collectionOf(input)?.element;
 		if (!element) return undefined;
 		if (accepts(element, parameter))
 			return { level: 2, whole: false, bridge: false, input: element };
@@ -469,7 +469,7 @@ export function analyze(
 	/** What the method's result has to fit: the target, or one of its elements. */
 	function expectedOf(site: Site, fit: Fit): TypeScript.Type | undefined {
 		if (fit.whole) return site.targetType;
-		const element = types.elementTypeOf(checker.getNonNullableType(site.targetType));
+		const element = types.collectionOf(checker.getNonNullableType(site.targetType))?.element;
 		return element && checker.getNonNullableType(element);
 	}
 
@@ -512,15 +512,18 @@ export function analyze(
 			return;
 		}
 
-		const fromElement = types.elementTypeOf(checker.getNonNullableType(site.readType));
-		const toElement = types.elementTypeOf(checker.getNonNullableType(site.targetType));
-		if (!fromElement || !toElement)
-			fail(site.method, `${site.subject}: expected arrays on both sides.`);
-		const mapped = copy.mapElements(callee, site.access, fromElement, toElement, fit.bridge);
+		const from = types.collectionOf(checker.getNonNullableType(site.readType));
+		const to = types.collectionOf(checker.getNonNullableType(site.targetType));
+		if (!from || !to || !copy.sameShape(from, to))
+			fail(
+				site.method,
+				`${site.subject}: ${describe(site.readType)} and ${describe(site.targetType)} must be the same kind of collection, an array, Set, Map or record, with keys that carry over.`,
+			);
+		const mapped = copy.mapElements(callee, site.access, from, to, fit.bridge);
 		if (!mapped)
 			fail(
 				site.method,
-				`${site.subject}: elements of ${site.sourceLabel} allow null or undefined, but the target elements (${describe(toElement)}) do not.`,
+				`${site.subject}: elements of ${site.sourceLabel} allow null or undefined, but the target elements (${describe(to.element)}) do not.`,
 			);
 		outcome.expression = mapped;
 		if (types.isEmpty(site.readType))
@@ -538,7 +541,7 @@ export function analyze(
 		const kind = call.generated ? 'Mapping method' : 'Converter';
 		const fit = fitOf(site, parameterTypeOf(call.signature));
 		if (!fit) {
-			const element = types.elementTypeOf(checker.getNonNullableType(site.readType));
+			const element = types.collectionOf(checker.getNonNullableType(site.readType))?.element;
 			fail(
 				site.method,
 				`${kind} '${label}' cannot accept ${site.what} (${describe(site.readType)})${element ? ` or its elements (${describe(element)})` : ''}.`,
@@ -599,15 +602,20 @@ export function analyze(
 		mapperClass: TypeScript.ClassDeclaration,
 		file: TypeScript.SourceFile,
 	): Expr {
-		const from = types.elementTypeOf(source);
-		const to = types.elementTypeOf(target);
+		const from = types.collectionOf(source);
+		const to = types.collectionOf(target);
 		if (!from || !to) {
 			fail(
 				method,
 				`A list mapping method must have an array source and an array target; received ${describe(source)} and ${describe(target)}.`,
 			);
 		}
-		if (types.isUnsupportedType(from) || types.isUnsupportedType(to)) {
+		if (!copy.sameShape(from, to))
+			fail(
+				method,
+				`A list mapping method maps a collection to one of the same kind; received ${describe(source)} and ${describe(target)}.`,
+			);
+		if (types.isUnsupportedType(from.element) || types.isUnsupportedType(to.element)) {
 			fail(method, 'List elements have an unsupported type.');
 		}
 
@@ -637,10 +645,188 @@ export function analyze(
 			);
 			return outcome.expression;
 		}
-		const copied = copy.copyArray(source, target, site.access, 0);
+		const copied = copy.copyCollection(source, target, site.access, 0);
 		if (copied) return copied;
 		infer(site, outcome);
 		return outcome.expression;
+	}
+
+	/** Each position of a tuple is its own value: copied, or mapped by the method for its types. */
+	function planTuple(site: Site, outcome: Outcome): boolean {
+		const input = checker.getNonNullableType(site.readType);
+		const fromElements = types.tupleElementsOf(input);
+		const toElements = types.tupleElementsOf(checker.getNonNullableType(site.targetType));
+		if (!fromElements || !toElements) return false;
+		if (fromElements.length !== toElements.length)
+			fail(
+				site.method,
+				`${site.subject}: ${describe(input)} has ${fromElements.length} elements, but ${describe(site.targetType)} has ${toElements.length}.`,
+			);
+
+		const elements = fromElements.map((readType, index): Expr => {
+			const targetType = toElements[index]!;
+			const access: Expr = { kind: 'index', from: site.access, index };
+			const element: Site = {
+				...site,
+				subject: `${site.subject}, element ${index}`,
+				targetLabel: `element ${index} of ${site.targetLabel}`,
+				what: `element ${index} of ${site.what}`,
+				sourceLabel: `element ${index} of ${site.sourceLabel}`,
+				access,
+				readType,
+				targetType,
+				targetOptional: false,
+			};
+			delete element.defaultValue;
+			const copied = copy.copyCollection(
+				checker.getNonNullableType(readType),
+				checker.getNonNullableType(targetType),
+				access,
+				0,
+			);
+			const result: Outcome = { expression: access };
+			if (copied) {
+				result.expression = copied;
+				if (types.isEmpty(readType))
+					liftEmpty(
+						element,
+						result,
+						{ kind: 'present', argument: access },
+						whenPresent(element, copied),
+						`${describe(readType)} is not assignable to ${describe(targetType)}`,
+					);
+			} else if (
+				types.canCopyDirectly(readType) &&
+				types.canCopyDirectly(targetType) &&
+				checker.isTypeAssignableTo(
+					checker.getNonNullableType(readType),
+					checker.getNonNullableType(targetType),
+				)
+			) {
+				if (!checker.isTypeAssignableTo(readType, targetType))
+					liftEmpty(
+						element,
+						result,
+						{ kind: 'present', argument: access },
+						(fallback) => ({ kind: 'coalesce', argument: access, fallback }),
+						`${describe(readType)} is not assignable to ${describe(targetType)}`,
+					);
+			} else infer(element, result);
+			return result.expression;
+		});
+
+		const tuple: Expr = { kind: 'tuple', elements };
+		outcome.expression = tuple;
+		if (types.isEmpty(site.readType))
+			liftEmpty(
+				site,
+				outcome,
+				{ kind: 'present', argument: site.access },
+				whenPresent(site, tuple),
+				`${describe(site.readType)} is not assignable to ${describe(site.targetType)}`,
+			);
+		return true;
+	}
+
+	/** The field every member of a union declares with a literal of its own. */
+	function discriminantOf(
+		members: readonly TypeScript.Type[],
+	): { field: string; values: Map<TypeScript.Type, string> } | undefined {
+		const [first] = members;
+		if (!first) return undefined;
+		for (const property of checker.getPropertiesOfType(first)) {
+			const values = new Map<TypeScript.Type, string>();
+			const seen = new Set<string>();
+			for (const member of members) {
+				const symbol = checker.getPropertyOfType(member, property.name);
+				const type = symbol && types.getSymbolType(symbol);
+				const text = type && caseText(type);
+				if (text === undefined || seen.has(text)) break;
+				seen.add(text);
+				values.set(member, text);
+			}
+			if (values.size === members.length) return { field: property.name, values };
+		}
+		return undefined;
+	}
+
+	/** A literal type as the `case` label that selects it; undefined for anything else. */
+	function caseText(type: TypeScript.Type): string | undefined {
+		if (type.flags & ts.TypeFlags.EnumLiteral) return undefined;
+		if (type.isStringLiteral()) return JSON.stringify(type.value);
+		if (type.isNumberLiteral()) return String(type.value);
+		if (type.flags & ts.TypeFlags.BooleanLiteral) return checker.typeToString(type);
+		return undefined;
+	}
+
+	/** A union source: each member goes to the method for its types, or the one a rule names. */
+	function planSwitch(
+		method: TypeScript.MethodDeclaration,
+		source: TypeScript.UnionType,
+		target: TypeScript.Type,
+		mapperClass: TypeScript.ClassDeclaration,
+		file: TypeScript.SourceFile,
+	): { discriminant: string; cases: { value: string; expression: Expr }[] } {
+		for (const member of source.types)
+			targets.getObjectProperties(member, method, `Member ${describe(member)} of the source`);
+		const discriminant = discriminantOf(source.types);
+		if (!discriminant)
+			fail(
+				method,
+				`A union source needs a discriminant: a field every member declares with a literal value of its own. ${describe(source)} has none.`,
+			);
+		const { field, values } = discriminant;
+
+		const named = new Map<string, [MethodRef, TypeScript.JSDocTag]>();
+		for (const [rule, tag] of rulesOf(method)) {
+			if (
+				rule.kind !== 'map' ||
+				!rule.via ||
+				rule.source.kind !== 'path' ||
+				rule.source.path.length
+			)
+				fail(
+					tag,
+					`On a union source, a rule reads @map value = method(.): the method for the member whose '${field}' is that value.`,
+				);
+			const value = valueOf(rule.target, tag);
+			const text = typeof value === 'string' ? JSON.stringify(value) : String(value);
+			if (![...values.values()].includes(text))
+				fail(tag, `${text} is not a value of '${field}' in ${describe(source)}.`);
+			if (named.has(text)) fail(tag, `Duplicate rule for '${field}' ${text}.`);
+			named.set(text, [rule.via, tag]);
+		}
+
+		const cases = source.types.map((member) => {
+			const value = values.get(member)!;
+			const site: Site = {
+				method,
+				mapperClass,
+				file,
+				subject: `Member with ${field} ${value}`,
+				targetLabel: 'the target',
+				what: `the member with ${field} ${value}`,
+				sourceLabel: 'the source',
+				hint: `@map ${value} = method(.)`,
+				access: { kind: 'source' },
+				readType: member,
+				targetType: target,
+				targetOptional: false,
+			};
+			const outcome: Outcome = { expression: site.access };
+			const rule = named.get(value);
+			if (rule) {
+				const [ref] = rule;
+				applyExplicit(
+					site,
+					outcome,
+					calls.resolve(ref, method, mapperClass, file),
+					formatMethodRef(ref),
+				);
+			} else infer(site, outcome);
+			return { value, expression: outcome.expression };
+		});
+		return { discriminant: field, cases };
 	}
 
 	/** A target is fine without a value when it is optional, already there, or a class field with a default. */
@@ -773,8 +959,10 @@ export function analyze(
 			applyExplicit(site, outcome, call, formatMethodRef(map.via));
 		} else if (opaque) {
 			infer(site, outcome);
+		} else if (planTuple(site, outcome)) {
+			// Each position is settled on its own.
 		} else {
-			const copied = copy.copyArray(
+			const copied = copy.copyCollection(
 				checker.getNonNullableType(readType),
 				checker.getNonNullableType(targetType),
 				access,
@@ -968,7 +1156,8 @@ export function analyze(
 		};
 
 		const [source] = sourceTypes;
-		if (single && source && (checker.isArrayType(source) || checker.isArrayType(target))) {
+		const isCollection = (type: TypeScript.Type): boolean => types.collectionOf(type) !== undefined;
+		if (single && source && (isCollection(source) || isCollection(target))) {
 			if (update) fail(method, 'Update mapping of lists is not supported yet.');
 			return {
 				kind: 'list',
@@ -976,10 +1165,7 @@ export function analyze(
 				expression: planList(method, source, target, mapperClass, file),
 			};
 		}
-		if (
-			!single &&
-			(sourceTypes.some((type) => checker.isArrayType(type)) || checker.isArrayType(target))
-		)
+		if (!single && (sourceTypes.some(isCollection) || isCollection(target)))
 			fail(method, 'A list mapping method takes one source parameter.');
 		if (single && source && isValueSet(source) && isValueSet(target)) {
 			if (update) fail(method, 'Values cannot be updated in place; return the value instead.');
@@ -1000,6 +1186,16 @@ export function analyze(
 				'TypeScript enums are not supported in value mappings yet; declare the values as a string literal union, or use a converter.',
 			);
 
+		if (
+			single &&
+			source &&
+			source.isUnion() &&
+			source.types.every((member) => member.flags & ts.TypeFlags.Object)
+		) {
+			if (update) fail(method, 'Update mapping from a union source is not supported yet.');
+			return { kind: 'switch', ...range, ...planSwitch(method, source, target, mapperClass, file) };
+		}
+
 		const roots: Root[] = sourceParameters.map((parameter, index) => {
 			const type = sourceTypes[index]!;
 			const name = names[index]!;
@@ -1018,6 +1214,18 @@ export function analyze(
 			: constructor !== undefined;
 		const properties = targets.targetFields(target, method, isClass);
 		if (!properties.length) fail(method, 'Empty targets are unsupported.');
+		const constructorParameters = constructor?.parameters ?? [];
+		const byConstructor = new Set(constructorParameters.map((parameter) => parameter.name));
+		if (isClass)
+			for (const property of properties) {
+				if (!targets.isReadonly(property) || byConstructor.has(property.name)) continue;
+				fail(
+					method,
+					update
+						? `Class target field '${property.name}' is readonly and cannot be updated; @ignore it or drop readonly.`
+						: `Class target field '${property.name}' is readonly and no constructor parameter is named '${property.name}'; a readonly field is set through the constructor.`,
+				);
+			}
 
 		const scope: ObjectScope = {
 			method,
@@ -1038,8 +1246,24 @@ export function analyze(
 			if (field) fields.push(field);
 		}
 
+		// A constructor parameter takes the field of its name; the rest are assigned afterwards.
+		const args = constructorParameters.map((parameter): FieldPlan => {
+			const index = fields.findIndex((field) => field.target === parameter.name);
+			if (index >= 0) return fields.splice(index, 1)[0]!;
+			const property = properties.find((candidate) => candidate.name === parameter.name);
+			if (!property)
+				fail(
+					method,
+					`Constructor parameter '${parameter.name}' matches no public field of ${describe(target)}; constructor arguments are matched to fields by name.`,
+				);
+			if (!parameter.optional)
+				fail(method, `Field '${parameter.name}' cannot be ignored: the constructor requires it.`);
+			return { target: parameter.name, expression: { kind: 'literal', text: 'undefined' } };
+		});
+
 		const plan: MethodPlan = { kind: 'object', ...range, fields };
-		if (constructor) plan.construct = constructor;
+		if (constructor) plan.construct = constructor.construct;
+		if (args.length) plan.args = args;
 		if (update) plan.update = true;
 		return plan;
 	}

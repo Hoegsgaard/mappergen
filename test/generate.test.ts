@@ -413,15 +413,9 @@ test('reports when the selected project contains no mapper classes', (t) => {
 
 for (const { name, source, target, expected } of [
 	{
-		name: 'tuple fields need an explicit rule',
-		source: '{ pair: [string, number] }',
-		target: '{ pair: [string, number] }',
-		expected: /nothing maps/,
-	},
-	{
-		name: 'Set fields need an explicit rule',
+		name: 'a Set cannot become an array on its own',
 		source: '{ tags: Set<string> }',
-		target: '{ tags: Set<string> }',
+		target: '{ tags: string[] }',
 		expected: /nothing maps/,
 	},
 	{
@@ -553,9 +547,16 @@ export default User;`,
 
 for (const { name, declaration, expected } of [
 	{
-		name: 'required constructor arguments',
-		declaration: 'class User { id: string; constructor(id: string) { this.id = id; } }',
-		expected: /constructor callable without arguments/,
+		name: 'a constructor parameter that is not a field',
+		declaration:
+			'class User { id: string; constructor(data: { id: string }) { this.id = data.id; } }',
+		expected: /Constructor parameter 'data' matches no public field/,
+	},
+	{
+		name: 'overloaded constructors',
+		declaration:
+			'class User { id: string; constructor(id: string); constructor(id: number); constructor(id: string | number) { this.id = String(id); } }',
+		expected: /overloaded constructors/,
 	},
 	{
 		name: 'abstract class',
@@ -568,9 +569,9 @@ for (const { name, declaration, expected } of [
 		expected: /private|constructor callable without arguments/,
 	},
 	{
-		name: 'readonly target field',
+		name: 'readonly target field outside the constructor',
 		declaration: 'class User { readonly id = ""; }',
-		expected: /readonly/,
+		expected: /readonly and no constructor parameter is named 'id'/,
 	},
 	{
 		name: 'type alias to a class',
@@ -3957,4 +3958,442 @@ export abstract class Mapper {
 		mapper.toDto({ id: 'r1', owner: { name: 'Ada', email: 'ada@x' } }, { locale: 'da' }),
 		{ id: 'r1', name: 'Ada', email: 'ada@x', locale: 'da' },
 	);
+});
+
+const ROWS = `export interface Row { id: string; name: string }
+export interface Dto { id: string; name: string }`;
+
+test('copies Sets, Maps and records into new instances', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Source { tags: Set<string>; scores: Map<string, number>; byKey: Record<string, number>; nested: Set<string>[] }
+interface Target { tags: ReadonlySet<string>; scores: ReadonlyMap<string, number>; byKey: { [key: string]: number }; nested: Set<string>[] }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Source): Target;
+}`,
+	);
+	const tags = new Set(['a', 'b']);
+	const scores = new Map([['x', 1]]);
+	const byKey = { k: 2 };
+	const inner = new Set(['c']);
+
+	// Act
+	const mapper = await execute(f);
+	const result = mapper.toDto({ tags, scores, byKey, nested: [inner] });
+
+	// Assert
+	assert.deepEqual(result, { tags, scores, byKey, nested: [inner] });
+	assert.notEqual(result.tags, tags);
+	assert.notEqual(result.scores, scores);
+	assert.notEqual(result.byKey, byKey);
+	assert.notEqual(result.nested[0], inner);
+});
+
+test('maps the values of a Set, Map or record with the method for their types', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${ROWS}
+interface Source { set: Set<Row>; map: Map<number, Row>; record: Record<string, Row>; missing?: Map<string, Row> | null }
+interface Target { set: Set<Dto>; map: Map<number, Dto>; record: Record<string, Dto>; missing?: Map<string, Dto> }
+/** @mapper */
+export abstract class Mapper {
+  abstract toTarget(source: Source): Target;
+  /** @map name = toUpper(name) */
+  abstract toDto(source: Row): Dto;
+  toUpper(value: string): string { return value.toUpperCase(); }
+}`,
+	);
+	const row = { id: '1', name: 'ada' };
+	const dto = { id: '1', name: 'ADA' };
+
+	// Act
+	const mapper = await execute(f);
+	const result = mapper.toTarget({
+		set: new Set([row]),
+		map: new Map([[7, row]]),
+		record: { r: row },
+		missing: null,
+	});
+
+	// Assert
+	assert.deepEqual(result, {
+		set: new Set([dto]),
+		map: new Map([[7, dto]]),
+		record: { r: dto },
+	});
+});
+
+test('a mapping method maps a Set, Map or record of its own', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${ROWS}
+/** @mapper */
+export abstract class Mapper {
+  abstract toDtos(source: ReadonlySet<Row>): Set<Dto>;
+  /** @map . = toDto(.) */
+  abstract toRecord(source: Record<string, Row>): Record<string, Dto>;
+  abstract toMap(source: Map<string, Row>): Map<string, Dto>;
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+	const row = { id: '1', name: 'Ada' };
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDtos(new Set([row])), new Set([row]));
+	assert.deepEqual(mapper.toRecord({ a: row }), { a: row });
+	assert.deepEqual(mapper.toMap(new Map([['a', row]])), new Map([['a', row]]));
+});
+
+for (const { name, source, target, expected } of [
+	{
+		name: 'a Set and an array',
+		source: 'Set<Row>',
+		target: 'Dto[]',
+		expected: /must be the same kind of collection/,
+	},
+	{
+		name: 'Maps with different keys',
+		source: 'Map<number, Row>',
+		target: 'Map<string, Dto>',
+		expected: /must be the same kind of collection/,
+	},
+	{
+		name: 'a record and a Map',
+		source: 'Record<string, Row>',
+		target: 'Map<string, Dto>',
+		expected: /must be the same kind of collection/,
+	},
+] as const) {
+	test(`rejects mapping between ${name}`, (t) => {
+		// Arrange
+		const f = fixture(
+			t,
+			`${ROWS}
+/** @mapper */
+export abstract class Mapper {
+  /** @map items = toDto(items) */
+  abstract toTarget(source: { items: ${source} }): { items: ${target} };
+  abstract toDto(source: Row): Dto;
+}`,
+		);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('a list mapping method needs the same kind of collection on both sides', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${ROWS}
+/** @mapper */
+export abstract class Mapper {
+  abstract toDtos(source: Set<Row>): Dto[];
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(() => generate(ts, f.project), /maps a collection to one of the same kind/);
+});
+
+test('maps tuples position by position', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${ROWS}
+interface Source { pair: [string, number]; owner: [Row, Date | null]; pairs: readonly [string, number][]; maybe: [string, string] | null }
+interface Target { pair: readonly [string, number]; owner: [Dto, string | null]; pairs: [string, number][]; maybe?: [string, string] }
+/** @mapper */
+export abstract class Mapper {
+  abstract toTarget(source: Source): Target;
+  abstract toDto(source: Row): Dto;
+  toIso(value: Date): string { return value.toISOString(); }
+}`,
+	);
+	const row = { id: '1', name: 'Ada' };
+	const date = new Date('2024-01-02T03:04:05.000Z');
+
+	// Act
+	const mapper = await execute(f);
+	const result = mapper.toTarget({
+		pair: ['a', 1],
+		owner: [row, date],
+		pairs: [['b', 2]],
+		maybe: null,
+	});
+
+	// Assert
+	assert.deepEqual(result, {
+		pair: ['a', 1],
+		owner: [row, '2024-01-02T03:04:05.000Z'],
+		pairs: [['b', 2]],
+	});
+	assert.deepEqual(
+		mapper.toTarget({ pair: ['a', 1], owner: [row, null], pairs: [], maybe: ['x', 'y'] }).owner,
+		[row, null],
+	);
+});
+
+test('rejects tuples of different lengths', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`/** @mapper */
+export abstract class Mapper {
+  abstract toTarget(source: { pair: [string, number] }): { pair: [string, number, boolean] };
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(
+		() => generate(ts, f.project),
+		/has 2 elements, but \[string, number, boolean\] has 3/,
+	);
+});
+
+const SHAPES = `export interface Circle { kind: 'circle'; radius: number }
+export interface Square { kind: 'square'; side: number }
+export type Shape = Circle | Square;
+export interface CircleDto { kind: 'circle'; area: number }
+export interface SquareDto { kind: 'square'; area: number }
+export type ShapeDto = CircleDto | SquareDto;`;
+
+test('maps a discriminated union by the method for each member', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${SHAPES}
+interface Drawing { shapes: Shape[]; main: Shape }
+interface DrawingDto { shapes: ShapeDto[]; main: ShapeDto }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDrawing(source: Drawing): DrawingDto;
+  abstract toShape(source: Shape): ShapeDto;
+  /** @map area = circleArea(radius) */
+  abstract toCircle(source: Circle): CircleDto;
+  /** @map area = squareArea(side) */
+  abstract toSquare(source: Square): SquareDto;
+  circleArea(radius: number): number { return Math.round(Math.PI * radius * radius); }
+  squareArea(side: number): number { return side * side; }
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.match(code, /switch \(source\["kind"\]\)/);
+	assert.deepEqual(
+		mapper.toDrawing({
+			shapes: [{ kind: 'circle', radius: 1 }],
+			main: { kind: 'square', side: 3 },
+		}),
+		{
+			shapes: [{ kind: 'circle', area: 3 }],
+			main: { kind: 'square', area: 9 },
+		},
+	);
+});
+
+test('a rule names the method for one member of a union', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${SHAPES}
+/** @mapper */
+export abstract class Mapper {
+  /** @map square = toBigSquare(.) */
+  abstract toShape(source: Shape): ShapeDto;
+  /** @map area = radius */
+  abstract toCircle(source: Circle): CircleDto;
+  /** @map area = side */
+  abstract toSquare(source: Square): SquareDto;
+  toBigSquare(source: Square): SquareDto { return { kind: 'square', area: source.side * 100 }; }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toShape({ kind: 'square', side: 2 }), { kind: 'square', area: 200 });
+	assert.deepEqual(mapper.toShape({ kind: 'circle', radius: 2 }), { kind: 'circle', area: 2 });
+});
+
+test('a union discriminated by numbers switches on them', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface A { type: 1; a: string }
+interface B { type: 2; b: string }
+interface Out { value: string }
+/** @mapper */
+export abstract class Mapper {
+  abstract toOut(source: A | B): Out;
+  /** @map value = a */
+  abstract fromA(source: A): Out;
+  /** @map value = b */
+  abstract fromB(source: B): Out;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toOut({ type: 2, b: 'bee' }), { value: 'bee' });
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'a union without a discriminant',
+		mapper: `abstract toOut(source: { a: string } | { b: string }): { value: string };`,
+		expected: /needs a discriminant/,
+	},
+	{
+		name: 'a member nothing maps',
+		mapper: `abstract toShape(source: Shape): ShapeDto;
+  /** @map area = radius */
+  abstract toCircle(source: Circle): CircleDto;`,
+		expected:
+			/Member with kind "square": nothing maps Square to ShapeDto.*@map "square" = method\(\.\)/,
+	},
+	{
+		name: 'a rule for a value the union does not have',
+		mapper: `/** @map triangle = toCircle(.) */
+  abstract toShape(source: Shape): ShapeDto;
+  /** @map area = radius */
+  abstract toCircle(source: Circle): CircleDto;
+  /** @map area = side */
+  abstract toSquare(source: Square): SquareDto;`,
+		expected: /"triangle" is not a value of 'kind' in Shape/,
+	},
+	{
+		name: 'a field rule on a union source',
+		mapper: `/** @map area = radius */
+  abstract toShape(source: Shape): ShapeDto;`,
+		expected: /On a union source, a rule reads @map value = method\(\.\)/,
+	},
+	{
+		name: 'an update from a union source',
+		mapper: `abstract update(target: CircleDto, source: Shape): void;`,
+		expected: /Update mapping from a union source is not supported yet/,
+	},
+] as const) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(
+			t,
+			`${SHAPES}
+/** @mapper */
+export abstract class Mapper {
+  ${mapper}
+}`,
+		);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('passes constructor arguments by name and assigns the rest', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`export class UserDto {
+  readonly label: string;
+  email?: string;
+  constructor(readonly id: string, public name: string, label: string, public nickname?: string) {
+    this.label = label.toUpperCase();
+  }
+}
+interface Row { id: string; name: string; label: string; email?: string; nickname?: string }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): UserDto;
+}`,
+	);
+	const code = generate(ts, f.project).get(f.source) ?? '';
+
+	// Act
+	const module = await executeFile(f, 'Mapper.js');
+	const mapper = new module.Mapper();
+	const result = mapper.toDto({ id: 'u1', name: 'Ada', label: 'admin', email: 'ada@x' });
+
+	// Assert
+	assert.match(
+		code,
+		/new UserDto\(source\["id"\], source\["name"\], source\["label"\], source\["nickname"\] != null \? source\["nickname"\] : undefined\)/,
+	);
+	assert.ok(result instanceof module.UserDto);
+	assert.deepEqual(
+		{ ...result },
+		{ id: 'u1', name: 'Ada', label: 'ADMIN', email: 'ada@x', nickname: undefined },
+	);
+});
+
+test('an ignored optional constructor parameter is passed as undefined', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`export class UserDto {
+  constructor(readonly id: string, readonly note?: string) {}
+}
+/** @mapper */
+export abstract class Mapper {
+  /** @ignore note */
+  abstract toDto(source: { id: string }): UserDto;
+}`,
+	);
+
+	// Act
+	const module = await executeFile(f, 'Mapper.js');
+	const result = new module.Mapper().toDto({ id: 'u1' });
+
+	// Assert
+	assert.deepEqual({ ...result }, { id: 'u1', note: undefined });
+});
+
+test('rejects ignoring a required constructor parameter', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`export class UserDto { constructor(readonly id: string, readonly name: string) {} }
+/** @mapper */
+export abstract class Mapper {
+  /** @ignore name */
+  abstract toDto(source: { id: string; name: string }): UserDto;
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(
+		() => generate(ts, f.project),
+		/Field 'name' cannot be ignored: the constructor requires it/,
+	);
+});
+
+test('rejects updating a readonly field', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`export class UserDto { constructor(readonly id: string, public name: string) {} }
+/** @mapper */
+export abstract class Mapper {
+  abstract update(target: UserDto, source: { id: string; name: string }): void;
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(() => generate(ts, f.project), /readonly and cannot be updated/);
 });

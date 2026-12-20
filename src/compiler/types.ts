@@ -1,6 +1,13 @@
 import type TypeScript from '@typescript/typescript6';
 
-import type { Empty } from './model.js';
+import type { CollectionKind, Empty } from './model.js';
+
+export interface Collection {
+	kind: CollectionKind;
+	element: TypeScript.Type;
+	/** The key type of a Map or record. */
+	key?: TypeScript.Type;
+}
 
 export interface TypeTools {
 	getSymbolType(symbol: TypeScript.Symbol | undefined): TypeScript.Type;
@@ -10,7 +17,10 @@ export interface TypeTools {
 	canCopyDirectly(type: TypeScript.Type): boolean;
 	hasFlag(type: TypeScript.Type, flag: TypeScript.TypeFlags): boolean;
 	isEmpty(type: TypeScript.Type): boolean;
-	elementTypeOf(type: TypeScript.Type): TypeScript.Type | undefined;
+	/** An array, Set, Map or string-keyed record, with what it holds. */
+	collectionOf(type: TypeScript.Type): Collection | undefined;
+	/** The positions of a fixed-length tuple. */
+	tupleElementsOf(type: TypeScript.Type): TypeScript.Type[] | undefined;
 	emptyElement(element: TypeScript.Type): Empty | undefined;
 }
 
@@ -23,6 +33,53 @@ export function createTypeTools(ts: typeof TypeScript, checker: TypeScript.TypeC
 			type.flags &
 			(ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never | ts.TypeFlags.TypeParameter),
 		);
+
+	/** Declared by the TypeScript standard library, not by a class of the same name. */
+	const isLibType = (type: TypeScript.Type, name: string): boolean =>
+		type.symbol?.name === name &&
+		(type.symbol.declarations?.some((d) =>
+			/[/\\]lib\.[^/\\]+\.d\.ts$/.test(d.getSourceFile().fileName),
+		) ??
+			false);
+
+	const typeArguments = (type: TypeScript.Type): readonly TypeScript.Type[] =>
+		checker.getTypeArguments(type as TypeScript.TypeReference);
+
+	const collectionOf = (type: TypeScript.Type): Collection | undefined => {
+		if (checker.isArrayType(type)) {
+			const [element] = typeArguments(type);
+			return element && { kind: 'array', element };
+		}
+		if (isLibType(type, 'Set') || isLibType(type, 'ReadonlySet')) {
+			const [element] = typeArguments(type);
+			return element && { kind: 'set', element };
+		}
+		if (isLibType(type, 'Map') || isLibType(type, 'ReadonlyMap')) {
+			const [key, element] = typeArguments(type);
+			return key && element ? { kind: 'map', element, key } : undefined;
+		}
+		// A record is nothing but one index signature; a shape with named fields is an object.
+		if (
+			type.flags & ts.TypeFlags.Object &&
+			!type.isUnion() &&
+			!checker.getPropertiesOfType(type).length &&
+			!checker.getSignaturesOfType(type, ts.SignatureKind.Call).length &&
+			!checker.getSignaturesOfType(type, ts.SignatureKind.Construct).length
+		) {
+			const [info, second] = checker.getIndexInfosOfType(type);
+			if (info && !second && info.keyType.flags & (ts.TypeFlags.String | ts.TypeFlags.Number))
+				return { kind: 'record', element: info.type, key: info.keyType };
+		}
+		return undefined;
+	};
+
+	const tupleElementsOf = (type: TypeScript.Type): TypeScript.Type[] | undefined => {
+		if (!checker.isTupleType(type)) return undefined;
+		const target = (type as TypeScript.TypeReference).target as TypeScript.TupleType;
+		if (target.hasRestElement || target.fixedLength !== target.elementFlags.length)
+			return undefined;
+		return [...typeArguments(type)];
+	};
 
 	const canCopyDirectly = (type: TypeScript.Type): boolean => {
 		if (type.isUnion()) return type.types.every(canCopyDirectly);
@@ -38,14 +95,7 @@ export function createTypeTools(ts: typeof TypeScript, checker: TypeScript.TypeC
 				ts.TypeFlags.EnumLike)
 		)
 			return true;
-		// Only the built-in Date, not an unrelated class named Date.
-		return (
-			type.symbol?.name === 'Date' &&
-			(type.symbol.declarations?.some((d) =>
-				/[/\\]lib\.[^/\\]+\.d\.ts$/.test(d.getSourceFile().fileName),
-			) ??
-				false)
-		);
+		return isLibType(type, 'Date');
 	};
 
 	const hasFlag = (type: TypeScript.Type, flag: TypeScript.TypeFlags): boolean =>
@@ -65,11 +115,8 @@ export function createTypeTools(ts: typeof TypeScript, checker: TypeScript.TypeC
 		canCopyDirectly,
 		hasFlag,
 		isEmpty: (type) => hasFlag(type, ts.TypeFlags.Null) || hasFlag(type, ts.TypeFlags.Undefined),
-		// isArrayType covers ReadonlyArray, not tuples.
-		elementTypeOf: (type) =>
-			checker.isArrayType(type)
-				? checker.getTypeArguments(type as TypeScript.TypeReference)[0]
-				: undefined,
+		collectionOf,
+		tupleElementsOf,
 		emptyElement: (element) =>
 			hasFlag(element, ts.TypeFlags.Undefined)
 				? 'undefined'

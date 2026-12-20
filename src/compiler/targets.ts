@@ -4,6 +4,18 @@ import type { AnalysisContext } from './context.js';
 import type { ImportBinding } from './model.js';
 import { hasModifier, isTypeOnlyImport } from './syntax.js';
 
+/** A constructor parameter, filled from the target field of the same name. */
+export interface ConstructorParameter {
+	name: string;
+	optional: boolean;
+}
+
+export interface ClassTarget {
+	/** The expression generated code constructs. */
+	construct: string;
+	parameters: ConstructorParameter[];
+}
+
 export interface TargetAnalysis {
 	/** The properties of a concrete object type, or a failure for anything else. */
 	getObjectProperties(
@@ -11,17 +23,19 @@ export interface TargetAnalysis {
 		node: TypeScript.Node,
 		label: string,
 	): TypeScript.Symbol[];
-	/** The constructor expression for a class target, or undefined for a plain object target. */
+	/** How to construct a class target, or undefined for a plain object target. */
 	classConstructor(
 		target: TypeScript.Type,
 		method: TypeScript.MethodDeclaration,
-	): string | undefined;
+	): ClassTarget | undefined;
 	/** The public data fields a mapping must fill. */
 	targetFields(
 		target: TypeScript.Type,
 		method: TypeScript.MethodDeclaration,
 		isClass: boolean,
 	): TypeScript.Symbol[];
+	/** A field only a constructor can set. */
+	isReadonly(property: TypeScript.Symbol): boolean;
 }
 
 export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
@@ -61,7 +75,7 @@ export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
 	function classConstructor(
 		target: TypeScript.Type,
 		method: TypeScript.MethodDeclaration,
-	): string | undefined {
+	): ClassTarget | undefined {
 		if (!(target.symbol?.flags & ts.SymbolFlags.Class)) return undefined;
 
 		const declaration = target.symbol.declarations?.find(ts.isClassDeclaration);
@@ -99,28 +113,36 @@ export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
 			);
 		}
 
+		// The final compiler pass also checks constructor visibility and runtime name resolution.
+		const construct = root + returnType.getText().slice(rootName.text.length);
 		const constructorType = checker.getTypeOfSymbolAtLocation(target.symbol, declaration);
 		const constructors = checker.getSignaturesOfType(constructorType, ts.SignatureKind.Construct);
-		const acceptsNoArguments = constructors.some((signature) =>
-			signature.parameters.every((parameter) => {
-				const node = parameter.valueDeclaration;
-				return (
-					Boolean(parameter.flags & ts.SymbolFlags.Optional) ||
-					(node &&
-						ts.isParameter(node) &&
-						Boolean(node.initializer || node.questionToken || node.dotDotDotToken))
-				);
-			}),
-		);
-		if (!acceptsNoArguments) {
+		const isOptional = (parameter: TypeScript.Symbol): boolean => {
+			const node = parameter.valueDeclaration;
+			return (
+				Boolean(parameter.flags & ts.SymbolFlags.Optional) ||
+				(node !== undefined &&
+					ts.isParameter(node) &&
+					Boolean(node.initializer || node.questionToken || node.dotDotDotToken))
+			);
+		};
+		if (constructors.some((signature) => signature.parameters.every(isOptional)))
+			return { construct, parameters: [] };
+
+		// Arguments are matched to fields by name, so there has to be one list of them.
+		const [signature, overload] = constructors;
+		if (!signature || overload)
 			fail(
 				method,
-				'Class targets must have a public constructor callable without arguments; constructor argument mapping is unsupported.',
+				'Class targets with overloaded constructors need one callable without arguments.',
 			);
-		}
-
-		// The final compiler pass also checks constructor visibility and runtime name resolution.
-		return root + returnType.getText().slice(rootName.text.length);
+		const parameters = signature.parameters.map((parameter) => {
+			const node = parameter.valueDeclaration;
+			if (node && ts.isParameter(node) && node.dotDotDotToken)
+				fail(method, `Constructor parameter '${parameter.name}' is a rest parameter.`);
+			return { name: parameter.name, optional: isOptional(parameter) };
+		});
+		return { construct, parameters };
 	}
 
 	/** Import the class behind a type-only import under an alias; undefined for an import shape with no value form. */
@@ -184,18 +206,15 @@ export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
 			if (behavior || internal || property.name.startsWith('__@')) {
 				fail(method, `Target '${property.name}' is not a supported public data field.`);
 			}
-			if (
-				isClass &&
-				declarations.some((node) => hasModifier(ts, node, ts.SyntaxKind.ReadonlyKeyword))
-			) {
-				fail(
-					method,
-					`Class target field '${property.name}' is readonly; mapping requires writable public fields.`,
-				);
-			}
 			return true;
 		});
 	}
 
-	return { getObjectProperties, classConstructor, targetFields };
+	function isReadonly(property: TypeScript.Symbol): boolean {
+		return (property.declarations ?? []).some((node) =>
+			hasModifier(ts, node, ts.SyntaxKind.ReadonlyKeyword),
+		);
+	}
+
+	return { getObjectProperties, classConstructor, targetFields, isReadonly };
 }

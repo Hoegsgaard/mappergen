@@ -159,6 +159,7 @@ line on the mapping method, read as "target gets source":
 | `@ignore target`                      | Leave an optional target out on purpose.                                      |
 | `@ignore *`                           | Leave out every target without a source that can do without one.              |
 | `@map Done = COMPLETED`               | On a method between two literal unions: map one value to another.             |
+| `@map circle = method(.)`             | On a method from a union: name the method for the member whose kind is that.  |
 | `@inverse toDto`                      | Reuse a sibling method's renames the other way round.                         |
 | `update(target, source): void`        | Assign into an existing object instead of creating one.                       |
 | `toDto(row, viewer)`                  | Several sources; point at one with `@map role = viewer.role`.                 |
@@ -206,16 +207,17 @@ Some of these are deliberate design choices:
   is never copied by reference; a mapping method with its types has to exist, so the
   nested mapping is generated and checked field by field.
 - **Mappers, sources and targets have to be concrete.** A mapper is a declaration
-  rather than a base class, a whole source or target must be an object shape or an
-  array, and a target class is constructed without arguments. The
+  rather than a base class, a whole source or target must be an object shape, a
+  collection or a discriminated union of shapes, and a target class's constructor
+  takes its fields by name. The
   [reference](https://github.com/Hoegsgaard/mappergen/blob/main/docs/mapping-rules.md)
   has the exact rules.
 
 Others are simply not supported yet, and may change:
 
 - Nested target paths such as `@map address.city = city`.
-- `Set` and `Map`.
-- Tuples such as `[string, number]`, as fields or as the whole source or target.
+- Tuples with optional or rest elements, and tuples as the whole source or target.
+- TypeScript `enum` declarations in value mappings and as union discriminants.
 - TypeScript project references.
 
 Both lists are enforced by the build, so you will hear about it rather than get a

@@ -3,12 +3,42 @@ import { resolve } from 'node:path';
 import MagicString from 'magic-string';
 
 import {
+	type CollectionKind,
 	type Expr,
+	type FieldPlan,
 	type FilePlan,
 	type GeneratedMapper,
 	type Guard,
 	type MethodPlan,
 } from './model.js';
+
+const KEY = '__mappergenKey';
+
+function printCopy(of: CollectionKind, argument: string): string {
+	switch (of) {
+		case 'array':
+			return `[...${argument}]`;
+		case 'set':
+			return `new Set(${argument})`;
+		case 'map':
+			return `new Map(${argument})`;
+		case 'record':
+			return `{ ...${argument} }`;
+	}
+}
+
+function printMap(of: CollectionKind, argument: string, item: string, body: string): string {
+	switch (of) {
+		case 'array':
+			return `${argument}.map((${item}) => ${body})`;
+		case 'set':
+			return `new Set(Array.from(${argument}, (${item}) => ${body}))`;
+		case 'map':
+			return `new Map(Array.from(${argument}, ([${KEY}, ${item}]) => [${KEY}, ${body}]))`;
+		case 'record':
+			return `Object.fromEntries(Object.entries(${argument}).map(([${KEY}, ${item}]) => [${KEY}, ${body}]))`;
+	}
+}
 
 interface SourceEdit {
 	start: number;
@@ -30,10 +60,14 @@ export function printExpr(expr: Expr): string {
 			return expr.text;
 		case 'call':
 			return `${expr.callee}(${printExpr(expr.argument)})`;
-		case 'spread':
-			return `[...${printExpr(expr.argument)}]`;
+		case 'copy':
+			return printCopy(expr.of, printExpr(expr.argument));
 		case 'map':
-			return `${printExpr(expr.argument)}.map((${expr.item}) => ${printExpr(expr.body)})`;
+			return printMap(expr.of, printExpr(expr.argument), expr.item, printExpr(expr.body));
+		case 'index':
+			return `${printExpr(expr.from)}[${expr.index}]`;
+		case 'tuple':
+			return `[${expr.elements.map(printExpr).join(', ')}]`;
 		case 'coalesce':
 			return `${printExpr(expr.argument)} ?? ${expr.fallback}`;
 		case 'ifPresent':
@@ -54,8 +88,20 @@ export function printGuard(guard: Guard): string {
 	}
 }
 
+/** A constructor argument: the value, or undefined when its guard fails. */
+function printArgument({ expression, guard }: FieldPlan): string {
+	const value = printExpr(expression);
+	return guard ? `${printGuard(guard)} ? ${value} : undefined` : value;
+}
+
 function printBody(method: MethodPlan): string {
 	if (method.kind === 'list') return `    return ${printExpr(method.expression)};`;
+	if (method.kind === 'switch') {
+		const cases = method.cases.map(
+			({ value, expression }) => `      case ${value}: return ${printExpr(expression)};`,
+		);
+		return `    switch (source[${JSON.stringify(method.discriminant)}]) {\n${cases.join('\n')}\n    }`;
+	}
 	if (method.kind === 'values') {
 		const entries = method.entries.map(([from, to]) => `${from}: ${to}`).join(', ');
 		return `    return ({ ${entries} } as const)[source];`;
@@ -78,7 +124,8 @@ function printBody(method: MethodPlan): string {
 			const assignment = `target[${JSON.stringify(target)}] = ${printExpr(expression)};`;
 			return guard ? `    if (${printGuard(guard)}) { ${assignment} }` : `    ${assignment}`;
 		});
-		return `    const target = new ${method.construct}();\n${assignments.join('\n')}\n    return target;`;
+		const args = (method.args ?? []).map(printArgument).join(', ');
+		return `    const target = new ${method.construct}(${args});\n${assignments.join('\n')}\n    return target;`;
 	}
 
 	const properties = method.fields.map(({ target, expression, guard }) =>
