@@ -5328,3 +5328,123 @@ export abstract class Mapper {
 	// Act & Assert
 	assert.throws(() => generate(ts, f.project), /nothing maps Address to Place/);
 });
+
+const CLASS_RULES = `export interface Row { id: string; intakeLinkId: string | null; amount: number; owner: { phone: string | null } | null }
+export interface Dto { id: string; external: boolean; amount: number }
+export interface Detail { id: string; external: boolean; amount: number; ownerPhone: string }
+export interface Track { id: string; amount: number }
+export interface Plain { id: string; external?: boolean }`;
+
+test('rules on the mapper apply to every method whose target has the field; the method overrides', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${CLASS_RULES}
+/**
+ * @mapper
+ * @map external = isSet(intakeLinkId)
+ * @map amount = double(amount)
+ * @default ownerPhone = "unknown"
+ */
+export abstract class Mapper {
+  abstract toDto(source: Row): Dto;
+  /**
+   * @map ownerPhone = owner.phone
+   * @map amount = amount
+   */
+  abstract toDetail(source: Row): Detail;
+  abstract toTrack(source: Row): Track;
+  /** @ignore external */
+  abstract toPlain(source: Row): Plain;
+  protected isSet(value: Row['intakeLinkId']): boolean { return value !== null; }
+  protected double(value: number): number { return value * 2; }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+	const row = { id: 'r1', intakeLinkId: 'link', amount: 10, owner: null };
+
+	// Assert
+	assert.deepEqual(mapper.toDto(row), { id: 'r1', external: true, amount: 20 });
+	assert.deepEqual(mapper.toDetail(row), {
+		id: 'r1',
+		external: true,
+		amount: 10,
+		ownerPhone: 'unknown',
+	});
+	assert.deepEqual(mapper.toTrack(row), { id: 'r1', amount: 20 });
+	assert.deepEqual(mapper.toPlain(row), { id: 'r1' });
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'a method rule that repeats a rule on the mapper',
+		mapper: `/**
+ * @mapper
+ * @map external = isSet(intakeLinkId)
+ */
+export abstract class Mapper {
+  /** @map external = isSet(intakeLinkId) */
+  abstract toDto(source: Row): Dto;
+  protected isSet(value: Row['intakeLinkId']): boolean { return value !== null; }
+}`,
+		expected: /'external = isSet\(intakeLinkId\)' is already a rule on the mapper/,
+	},
+	{
+		name: 'a rule on the mapper that no method has a target for',
+		mapper: `/**
+ * @mapper
+ * @map external = isSet(intakeLinkId)
+ */
+export abstract class Mapper {
+  abstract toTrack(source: Row): Track;
+  protected isSet(value: Row['intakeLinkId']): boolean { return value !== null; }
+}`,
+		expected:
+			/'external = isSet\(intakeLinkId\)' changes nothing: no mapping method has a target 'external'/,
+	},
+	{
+		name: '@inverse on the mapper',
+		mapper: `/**
+ * @mapper
+ * @inverse toDto
+ */
+export abstract class Mapper {
+  abstract toTrack(source: Row): Track;
+}`,
+		expected: /@inverse belongs on a mapping method/,
+	},
+	{
+		name: 'a flattening rule on the mapper',
+		mapper: `/**
+ * @mapper
+ * @map . = owner
+ */
+export abstract class Mapper {
+  abstract toTrack(source: Row): Track;
+}`,
+		expected:
+			/'@map \. = owner' belongs on a mapping method; a rule on the mapper names a target field/,
+	},
+	{
+		name: "a rule on the mapper whose source does not fit a method's target",
+		mapper: `/**
+ * @mapper
+ * @map amount = isSet(intakeLinkId)
+ */
+export abstract class Mapper {
+  abstract toTrack(source: Row): Track;
+  protected isSet(value: Row['intakeLinkId']): boolean { return value !== null; }
+}`,
+		expected: /Converter 'isSet' cannot produce target 'amount'/,
+	},
+]) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(t, `${CLASS_RULES}\n${mapper}`);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}

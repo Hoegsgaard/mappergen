@@ -1284,57 +1284,145 @@ export function analyze(
 	}
 
 	/** The method's own rules, with the renames of an `@inverse` sibling read the other way. */
+	interface ClassRules {
+		rules: [Rule, TypeScript.JSDocTag][];
+		/** The rules some mapping method's target has a field for. */
+		applied: Set<TypeScript.JSDocTag>;
+	}
+
+	/** Rules on the mapper itself, which apply to every mapping method whose target has the field. */
+	function classRulesOf(mapperClass: TypeScript.ClassDeclaration): [Rule, TypeScript.JSDocTag][] {
+		const rules: [Rule, TypeScript.JSDocTag][] = [];
+		for (const tag of jsDocTags(ts, mapperClass)) {
+			const name = tag.tagName.text;
+			if (name === 'mapper') continue;
+			if (name === 'inverse' || name === 'patch')
+				fail(tag, `@${name} belongs on a mapping method.`);
+			if (name !== 'map' && name !== 'default' && name !== 'ignore') {
+				const removed = REMOVED_TAGS.get(name);
+				if (removed) fail(tag, removed);
+				const hint = suggest(name, RULE_TAGS);
+				if (hint) fail(tag, `Unknown tag '@${name}'. Did you mean '@${hint}'?`);
+				continue;
+			}
+			let rule: Rule;
+			try {
+				rule = parseRule(name, tagText(tag));
+			} catch (error) {
+				fail(tag, error instanceof Error ? error.message : String(error));
+			}
+			if (targetKey(rule) === undefined)
+				fail(
+					tag,
+					`'@${name} ${tagText(tag)}' belongs on a mapping method; a rule on the mapper names a target field.`,
+				);
+			rules.push([rule, tag]);
+		}
+		return rules;
+	}
+
+	/** The target field a rule is about, as a path; undefined for a value, a flattening or `@ignore *`. */
+	function targetKey(rule: Rule): string | undefined {
+		if (rule.kind === 'map')
+			return rule.target.kind === 'path' && rule.target.path.length
+				? rule.target.path.join('.')
+				: undefined;
+		if (rule.kind === 'ignore' || rule.kind === 'default') return rule.target.join('.');
+		return undefined;
+	}
+
+	/** The method's own rules, with the renames of an `@inverse` sibling read the other way and the mapper's rules where they fit. */
 	function effectiveRules(
 		method: TypeScript.MethodDeclaration,
 		mapperClass: TypeScript.ClassDeclaration,
 		values: boolean,
+		inherit?: { targets: ReadonlySet<string>; classRules: ClassRules },
 	): [Rule, TypeScript.JSDocTag][] {
 		const own = rulesOf(method);
 		const inverses = own.filter(
 			(entry): entry is [Extract<Rule, { kind: 'inverse' }>, TypeScript.JSDocTag] =>
 				entry[0].kind === 'inverse',
 		);
-		const rules = own.filter(([rule]) => rule.kind !== 'inverse');
+		let rules = own.filter(([rule]) => rule.kind !== 'inverse');
 		const [inverse, duplicate] = inverses;
 		if (duplicate) fail(duplicate[1], 'Duplicate @inverse.');
-		if (!inverse) return rules;
-
-		const [{ method: name }, tag] = inverse;
-		const sibling = mapperClass.members.find(
-			(member): member is TypeScript.MethodDeclaration =>
-				ts.isMethodDeclaration(member) && ts.isIdentifier(member.name) && member.name.text === name,
-		);
-		if (!sibling || !hasModifier(ts, sibling, ts.SyntaxKind.AbstractKeyword))
-			fail(tag, `'${name}' is not a mapping method on ${mapperClass.name?.text ?? 'this mapper'}.`);
-		if (sibling === method) fail(tag, 'A method cannot be its own inverse.');
 
 		// A target with a rule of its own is settled, along with the paths above and below it;
-		// the sibling's rules fill in the rest.
-		const ownKeys: string[] = [];
-		for (const [rule] of rules) {
-			if (rule.kind === 'ignore') ownKeys.push(rule.target.join('.'));
-			if (rule.kind === 'map') ownKeys.push(operandKey(rule.target));
-		}
-		const settled = (key: string): boolean =>
-			ownKeys.some((o) => o === key || o.startsWith(`${key}.`) || key.startsWith(`${o}.`));
-		const parameters = new Set(
-			sibling.parameters.length > 1
-				? sibling.parameters.map((parameter) => parameter.name.getText())
-				: [],
-		);
-		let mirrorable = 0;
-		for (const [rule] of rulesOf(sibling)) {
-			if (rule.kind !== 'map') continue;
-			const mirrored = mirror(rule, values, parameters);
-			if (!mirrored) continue;
-			mirrorable++;
-			if (!settled(operandKey(mirrored.target))) rules.push([mirrored, tag]);
-		}
-		if (!mirrorable)
-			fail(
-				tag,
-				`'@inverse ${name}' changes nothing: '${name}' has no renames to read the other way.`,
+		// the sibling's and the mapper's rules fill in the rest.
+		const keysOf = (kinds: Rule['kind'][]): string[] =>
+			rules
+				.filter(([rule]) => kinds.includes(rule.kind))
+				.map(([rule]) => targetKey(rule))
+				.filter((key): key is string => key !== undefined);
+		const overlaps = (keys: string[], key: string): boolean =>
+			keys.some((o) => o === key || o.startsWith(`${key}.`) || key.startsWith(`${o}.`));
+		const ownKeys = keysOf(['map', 'ignore', 'default']);
+		const settled = (key: string): boolean => overlaps(ownKeys, key);
+
+		if (inverse) {
+			const [{ method: name }, tag] = inverse;
+			const sibling = mapperClass.members.find(
+				(member): member is TypeScript.MethodDeclaration =>
+					ts.isMethodDeclaration(member) &&
+					ts.isIdentifier(member.name) &&
+					member.name.text === name,
 			);
+			if (!sibling || !hasModifier(ts, sibling, ts.SyntaxKind.AbstractKeyword))
+				fail(
+					tag,
+					`'${name}' is not a mapping method on ${mapperClass.name?.text ?? 'this mapper'}.`,
+				);
+			if (sibling === method) fail(tag, 'A method cannot be its own inverse.');
+			const parameters = new Set(
+				sibling.parameters.length > 1
+					? sibling.parameters.map((parameter) => parameter.name.getText())
+					: [],
+			);
+			let mirrorable = 0;
+			for (const [rule] of rulesOf(sibling)) {
+				if (rule.kind !== 'map') continue;
+				const mirrored = mirror(rule, values, parameters);
+				if (!mirrored) continue;
+				mirrorable++;
+				if (!settled(operandKey(mirrored.target))) rules.push([mirrored, tag]);
+			}
+			if (!mirrorable)
+				fail(
+					tag,
+					`'@inverse ${name}' changes nothing: '${name}' has no renames to read the other way.`,
+				);
+		}
+
+		if (inherit) {
+			const classKeys = new Set<string>();
+			for (const [rule, tag] of inherit.classRules.rules) {
+				const key = targetKey(rule)!;
+				classKeys.add(key);
+				if (!inherit.targets.has(key.split('.')[0]!)) continue;
+				inherit.classRules.applied.add(tag);
+				const repeat = own.find(([o]) => JSON.stringify(o) === JSON.stringify(rule));
+				if (repeat) fail(repeat[1], `'${tagText(repeat[1])}' is already a rule on the mapper.`);
+				// A `@default` and a `@map` for one field go together; `@ignore` takes both away.
+				const overriding = keysOf(
+					rule.kind === 'default' ? ['default', 'ignore'] : ['map', 'ignore'],
+				);
+				if (!overlaps(overriding, key)) rules.push([rule, tag]);
+			}
+			// `x = x` on the method takes the mapper's rule for `x` away and says nothing else.
+			rules = rules.filter(
+				([rule]) =>
+					!(
+						rule.kind === 'map' &&
+						!rule.via &&
+						rule.target.kind === 'path' &&
+						rule.source.kind === 'path' &&
+						rule.target.path.length === 1 &&
+						rule.source.path.length === 1 &&
+						rule.target.path[0] === rule.source.path[0] &&
+						classKeys.has(rule.target.path[0]!)
+					),
+			);
+		}
 		return rules;
 	}
 
@@ -1367,6 +1455,7 @@ export function analyze(
 		method: TypeScript.ClassElement,
 		mapperClass: TypeScript.ClassDeclaration,
 		file: TypeScript.SourceFile,
+		classRules: ClassRules,
 	): MethodPlan {
 		if (
 			!ts.isMethodDeclaration(method) ||
@@ -1538,7 +1627,10 @@ export function analyze(
 			roots,
 			isClass,
 			update,
-			rules: effectiveRules(method, mapperClass, false),
+			rules: effectiveRules(method, mapperClass, false, {
+				targets: new Set(properties.map((property) => property.name)),
+				classRules,
+			}),
 			flattened: [],
 			ignored: new Set(),
 			ignoreUnmapped: false,
@@ -1592,15 +1684,29 @@ export function analyze(
 			fail(mapperClass, 'A mapper cannot declare constructors or instance fields.');
 		}
 
+		const classRules: ClassRules = {
+			rules: diagnostics.collect(() => classRulesOf(mapperClass)) ?? [],
+			applied: new Set(),
+		};
 		const methods: MethodPlan[] = [];
 		let declared = 0;
 		for (const member of mapperClass.members) {
 			if (!hasModifier(ts, member, ts.SyntaxKind.AbstractKeyword)) continue;
 			declared++;
-			const method = diagnostics.collect(() => planMethod(member, mapperClass, file));
+			const method = diagnostics.collect(() => planMethod(member, mapperClass, file, classRules));
 			if (method) methods.push(method);
 		}
 		if (!declared) fail(mapperClass, 'A mapper must declare at least one abstract mapping method.');
+		// A method that failed may be the one the rule was for.
+		if (methods.length === declared)
+			for (const [rule, tag] of classRules.rules)
+				if (!classRules.applied.has(tag))
+					diagnostics.collect(() =>
+						fail(
+							tag,
+							`'${tagText(tag)}' changes nothing: no mapping method has a target '${targetKey(rule)!.split('.')[0]}'.`,
+						),
+					);
 
 		return { name: mapperClass.name.text, end: mapperClass.end, methods };
 	}

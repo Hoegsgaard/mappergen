@@ -371,3 +371,45 @@ export abstract class Mapper {
 	assert.ok(completions?.entries.some((entry) => entry.name === 'city'));
 	assert.ok(elapsed < 3000, `took ${elapsed.toFixed(0)} ms`);
 });
+
+test('a rule on the mapper completes the fields of every method and is renamed with its property', (t) => {
+	// Arrange
+	const e = editor(
+		t,
+		`import type { SensorRow, SensorDto, Address, Viewer } from './models.js';
+/**
+ * @mapper
+ * @map city = address.city
+ * @map name = 
+ */
+export abstract class Mapper {
+  abstract toDto(source: SensorRow): SensorDto;
+  abstract toViewer(source: Address): Viewer;
+}`,
+	);
+	const models = readFileSync(e.modelsFile, 'utf8');
+
+	// Act
+	const completions = e.plugin.getCompletionsAtPosition(
+		e.source,
+		e.after('@map name = '),
+		undefined,
+	);
+	const locations = e.plugin.findRenameLocations(
+		e.modelsFile,
+		models.indexOf('city: string') + 1,
+		false,
+		false,
+		{},
+	);
+
+	// Assert
+	const names = completions?.entries.map((entry) => entry.name) ?? [];
+	for (const name of ['sensorName', 'address', 'street', 'city'])
+		assert.ok(names.includes(name), `${name} in ${names}`);
+	const inRules = (locations ?? []).filter((location) => location.fileName === e.source);
+	assert.deepEqual(
+		inRules.map((location) => e.textAt(location.textSpan)),
+		['city'],
+	);
+});

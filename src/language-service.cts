@@ -101,38 +101,34 @@ function init(modules: { typescript: TS }): {
 		/** The rule tags of every mapping method in a file. */
 		function ruleSites(file: TypeScript.SourceFile): RuleSite[] {
 			const sites: RuleSite[] = [];
+			const add = (
+				tag: TypeScript.JSDocTag,
+				method: TypeScript.MethodDeclaration,
+				mapperClass: TypeScript.ClassDeclaration,
+			): void => {
+				const name = tag.tagName.text;
+				if (!RULE_TAGS.has(name) || (tag.comment !== undefined && typeof tag.comment !== 'string'))
+					return;
+				// A rule is the rest of the tag's line, after the tag name and the spaces that follow it.
+				const after = file.text.slice(tag.tagName.end, tag.end);
+				const leading = /^[ \t]*/.exec(after)![0].length;
+				const start = tag.tagName.end + leading;
+				const line = after.slice(leading).split('\n')[0]!;
+				const text = line.trimEnd();
+				sites.push({ method, mapperClass, tag, name, text, start, end: start + line.length });
+			};
 			for (const statement of file.statements) {
 				if (!ts.isClassDeclaration(statement) || !isMapper(ts, statement)) continue;
-				for (const member of statement.members) {
-					if (
-						!ts.isMethodDeclaration(member) ||
-						!hasModifier(ts, member, ts.SyntaxKind.AbstractKeyword)
-					)
-						continue;
-					for (const tag of jsDocTags(ts, member)) {
-						const name = tag.tagName.text;
-						if (
-							!RULE_TAGS.has(name) ||
-							(tag.comment !== undefined && typeof tag.comment !== 'string')
-						)
-							continue;
-						// A rule is the rest of the tag's line, after the tag name and the spaces that follow it.
-						const after = file.text.slice(tag.tagName.end, tag.end);
-						const leading = /^[ \t]*/.exec(after)![0].length;
-						const start = tag.tagName.end + leading;
-						const line = after.slice(leading).split('\n')[0]!;
-						const text = line.trimEnd();
-						sites.push({
-							method: member,
-							mapperClass: statement,
-							tag,
-							name,
-							text,
-							start,
-							end: start + line.length,
-						});
-					}
-				}
+				const methods = statement.members.filter(
+					(member): member is TypeScript.MethodDeclaration =>
+						ts.isMethodDeclaration(member) &&
+						hasModifier(ts, member, ts.SyntaxKind.AbstractKeyword),
+				);
+				for (const method of methods)
+					for (const tag of jsDocTags(ts, method)) add(tag, method, statement);
+				// A rule on the mapper is read against every mapping method; one site each.
+				for (const tag of jsDocTags(ts, statement))
+					for (const method of methods) add(tag, method, statement);
 			}
 			return sites;
 		}
@@ -286,16 +282,17 @@ function init(modules: { typescript: TS }): {
 			const checker = program.getTypeChecker();
 			const file = program.getSourceFile(fileName);
 			if (!file) return undefined;
-			for (const site of ruleSites(file)) {
-				if (position < site.start || position > site.end) continue;
+			const covering = ruleSites(file).filter(
+				(site) => position >= site.start && position <= site.end,
+			);
+			for (const site of covering) {
 				const hit = referencesIn(checker, site).find(
 					(reference) =>
 						position >= reference.start && position <= reference.start + reference.length,
 				);
-				return hit
-					? { symbol: hit.symbol, inRule: { start: hit.start, length: hit.length } }
-					: undefined;
+				if (hit) return { symbol: hit.symbol, inRule: { start: hit.start, length: hit.length } };
 			}
+			if (covering.length) return undefined;
 			const token = tokenAt(file, position);
 			if (!token || !ts.isIdentifier(token)) return undefined;
 			let symbol = checker.getSymbolAtLocation(token);
@@ -320,15 +317,22 @@ function init(modules: { typescript: TS }): {
 		): TypeScript.RenameLocation[] {
 			const checker = program.getTypeChecker();
 			const locations: TypeScript.RenameLocation[] = [];
+			// A rule on the mapper is one site per method; the segment is renamed once.
+			const seen = new Set<string>();
 			for (const file of program.getSourceFiles()) {
 				if (file.isDeclarationFile || !file.text.includes('@map')) continue;
 				for (const site of ruleSites(file))
 					for (const reference of referencesIn(checker, site))
-						if (sameProperty(reference.symbol, symbol))
+						if (
+							sameProperty(reference.symbol, symbol) &&
+							!seen.has(`${file.fileName}:${reference.start}`)
+						) {
+							seen.add(`${file.fileName}:${reference.start}`);
 							locations.push({
 								fileName: file.fileName,
 								textSpan: { start: reference.start, length: reference.length },
 							});
+						}
 			}
 			return locations;
 		}
@@ -389,15 +393,22 @@ function init(modules: { typescript: TS }): {
 			const program = service.getProgram();
 			const file = program?.getSourceFile(fileName);
 			if (!program || !file || !file.text.includes('@map')) return prior;
-			const site = ruleSites(file).find(
+			// A rule on the mapper has a site per method; the names of all of them fit.
+			const covering = ruleSites(file).filter(
 				(candidate) => position >= candidate.start && position <= candidate.end,
 			);
+			const [site] = covering;
 			if (!site) return prior;
-			const names = completionsFor(
-				program.getTypeChecker(),
-				site,
-				file.text.slice(site.start, position),
-			);
+			const seen = new Set<string>();
+			const names = covering
+				.flatMap((candidate) =>
+					completionsFor(
+						program.getTypeChecker(),
+						candidate,
+						file.text.slice(candidate.start, position),
+					),
+				)
+				.filter(({ name }) => !seen.has(name) && seen.add(name));
 			if (!names.length) return prior;
 			return {
 				isGlobalCompletion: false,

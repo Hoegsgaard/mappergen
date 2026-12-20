@@ -151,30 +151,31 @@ Most fields need no rule. A field with the same name is copied, or, when the typ
 differ, mapped by the one method on the mapper whose types fit. A rule is one `@map`
 line on the mapping method, read as "target gets source":
 
-| Rule                                  | Behavior                                                                                     |
-| ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Same field name, same type            | Copy the value; the very same declared object type passes through as it is.                  |
-| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                                     |
-| Same field name, different type       | Call the one method whose parameter and result fit, on this or any mapper.                   |
-| `@map target = source`                | Take another source field, or a path into one: `@map city = address.city`.                   |
-| `@map address.city = source`          | Fill a nested target: `address` is built from the rules on its fields.                       |
-| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method.                                   |
-| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.                             |
-| `@map target = method(.)`             | Map the field from the whole source.                                                         |
-| `@map target = "constant"`            | Set a target to a string, number, boolean or `null`.                                         |
-| `@default target = "value"`           | What an empty source value becomes, instead of what the target type says.                    |
-| `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself.                |
-| `toDto(row: Row, viewer: Viewer)`     | Several sources, of any type: `@map role = viewer.role`, or a parameter named like a target. |
-| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                                  |
-| `@ignore target`                      | Leave an optional target out on purpose.                                                     |
-| `@ignore *`                           | Leave out every target without a source that can do without one.                             |
-| `@map Done = COMPLETED`               | On a method between two literal unions: map one value to another.                            |
-| `@map circle = method(.)`             | On a method from a union: name the method for the member whose kind is that.                 |
-| `@inverse toDto`                      | Reuse a sibling method's renames the other way round.                                        |
-| `update(target, source): void`        | Assign into an existing object, or refill an array, instead of creating one.                 |
-| `@patch`                              | On an update: an undefined source leaves the field alone, `null` clears it.                  |
-| `toDto(row, viewer)`                  | Several sources; point at one with `@map role = viewer.role`.                                |
-| Source-only field                     | Exclude it from the result.                                                                  |
+| Rule                                  | Behavior                                                                                                |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Same field name, same type            | Copy the value; the very same declared object type passes through as it is.                             |
+| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                                                |
+| Same field name, different type       | Call the one method whose parameter and result fit, on this or any mapper.                              |
+| `@map target = source`                | Take another source field, or a path into one: `@map city = address.city`.                              |
+| `@map address.city = source`          | Fill a nested target: `address` is built from the rules on its fields.                                  |
+| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method.                                              |
+| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.                                        |
+| `@map target = method(.)`             | Map the field from the whole source.                                                                    |
+| `@map target = "constant"`            | Set a target to a string, number, boolean or `null`.                                                    |
+| `@default target = "value"`           | What an empty source value becomes, instead of what the target type says.                               |
+| `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself.                           |
+| `toDto(row: Row, viewer: Viewer)`     | Several sources, of any type: `@map role = viewer.role`, or a parameter named like a target.            |
+| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                                             |
+| `@ignore target`                      | Leave an optional target out on purpose.                                                                |
+| `@ignore *`                           | Leave out every target without a source that can do without one.                                        |
+| `@map Done = COMPLETED`               | On a method between two literal unions: map one value to another.                                       |
+| `@map circle = method(.)`             | On a method from a union: name the method for the member whose kind is that.                            |
+| `@inverse toDto`                      | Reuse a sibling method's renames the other way round.                                                   |
+| `update(target, source): void`        | Assign into an existing object, or refill an array, instead of creating one.                            |
+| `@patch`                              | On an update: an undefined source leaves the field alone, `null` clears it.                             |
+| Rule on the mapper                    | A `@map`, `@default` or `@ignore` next to `@mapper` applies to every method whose target has the field. |
+| `toDto(row, viewer)`                  | Several sources; point at one with `@map role = viewer.role`.                                           |
+| Source-only field                     | Exclude it from the result.                                                                             |
 
 A method is matched by its types: an abstract method is a **mapping method**, whose
 body is generated and checked field by field; a concrete method is a **converter**,

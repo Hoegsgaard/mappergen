@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 (2026-12-20)
+
+### Added
+
+- Rules on the mapper. `@map`, `@default` and `@ignore` written next to `@mapper`
+  apply to every mapping method whose target has the field and are skipped where it
+  has none. A method's own rule for the field wins, `@map x = x` restores the plain
+  copy, and a rule that applies nowhere or a method rule that repeats the mapper's is
+  an error. The editor plugin completes and renames inside them.
+
 ## 1.1.0 (2026-12-20)
 
 ### Added
