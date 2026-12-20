@@ -330,7 +330,8 @@ export function analyze(
 				rule.target.path.length ||
 				rule.source.kind !== 'path' ||
 				rule.source.path.length ||
-				!rule.via
+				!rule.via ||
+				rule.arguments
 			)
 				fail(
 					tag,
@@ -597,7 +598,7 @@ export function analyze(
 	): void {
 		const reason = `'${label}' cannot receive ${describe(site.readType)}`;
 		if (fit.whole) {
-			const call: Expr = { kind: 'call', callee, argument: site.access };
+			const call: Expr = { kind: 'call', callee, arguments: [site.access] };
 			outcome.expression = call;
 			if (fit.bridge && types.isEmpty(site.readType))
 				liftEmpty(
@@ -654,6 +655,12 @@ export function analyze(
 	/** A method named in a rule has to fit; the message says how it does not. */
 	function applyExplicit(site: Site, outcome: Outcome, call: ResolvedCall, label: string): void {
 		const kind = call.generated ? 'Mapping method' : 'Converter';
+		const count = call.signature.parameters.length;
+		if (count !== 1)
+			fail(
+				site.method,
+				`${kind} '${label}' takes ${count} parameters; the rule gives one. Name each argument, as ${site.hint.replace(/method\((.*)\)$/, `${label}($1, ...)`)}.`,
+			);
 		const fit = fitOf(site, parameterTypeOf(call.signature));
 		if (!fit) {
 			const element = types.collectionOf(checker.getNonNullableType(site.readType))?.element;
@@ -668,6 +675,99 @@ export function analyze(
 				`${kind} '${label}' cannot produce ${fit.whole ? site.targetLabel : `elements of ${site.targetLabel}`} (${describe(site.targetType)}).`,
 			);
 		applyCall(site, outcome, call.callee, label, fit, call.signature);
+	}
+
+	/**
+	 * Call a method with several arguments, each a source path read as declared. An empty
+	 * argument the method does not take makes the result empty, the target's way.
+	 */
+	function applyArguments(
+		site: Site,
+		outcome: Outcome,
+		call: ResolvedCall,
+		label: string,
+		rest: readonly Resolved[],
+	): void {
+		const kind = call.generated ? 'Mapping method' : 'Converter';
+		const parameters = call.signature.parameters.map((parameter) => types.getSymbolType(parameter));
+		const values = [
+			{ access: site.access, readType: site.readType, what: site.what },
+			...rest.map((resolved) => {
+				const name = [resolved.root.name, ...resolved.fieldPath].filter(Boolean).join('.');
+				return {
+					access: resolved.access,
+					readType: resolved.readType,
+					what: name ? `field '${name}'` : 'the source',
+				};
+			}),
+		];
+		if (parameters.length !== values.length)
+			fail(
+				site.method,
+				`${kind} '${label}' takes ${parameters.length} parameters; the rule gives ${values.length}.`,
+			);
+
+		const bridged: typeof values = [];
+		values.forEach((value, index) => {
+			const parameter = parameters[index]!;
+			if (accepts(value.readType, parameter)) return;
+			if (
+				types.isEmpty(value.readType) &&
+				accepts(checker.getNonNullableType(value.readType), parameter)
+			) {
+				bridged.push(value);
+				return;
+			}
+			fail(
+				site.method,
+				`${kind} '${label}' cannot accept ${value.what} (${describe(value.readType)}) as argument ${index + 1} (${describe(parameter)}).`,
+			);
+		});
+		const fit: Fit = { level: 0, whole: true, bridge: bridged.length > 0, input: site.readType };
+		if (!produces(site, call.signature, fit))
+			fail(
+				site.method,
+				`${kind} '${label}' cannot produce ${site.targetLabel} (${describe(site.targetType)}).`,
+			);
+
+		const literal = (text: string): Expr => ({ kind: 'literal', text });
+		const callExpr: Expr = {
+			kind: 'call',
+			callee: call.callee,
+			arguments: values.map((value) => value.access),
+		};
+		const build = (fallback: Expr): Expr =>
+			bridged.reduceRight<Expr>(
+				(then, value) => ({ kind: 'ifPresent', test: value.access, then, otherwise: fallback }),
+				callExpr,
+			);
+		if (bridged.length && site.defaultValue !== undefined) {
+			outcome.expression = build(literal(site.defaultValue));
+			outcome.usedDefault = true;
+		} else if (bridged.length && !site.targetOptional) {
+			if (types.hasFlag(site.targetType, ts.TypeFlags.Undefined))
+				outcome.expression = build(literal('undefined'));
+			else if (types.hasFlag(site.targetType, ts.TypeFlags.Null))
+				outcome.expression = build(literal('null'));
+			else
+				fail(
+					site.method,
+					`${site.subject}: '${label}' is not called when ${bridged.map((value) => value.what).join(' or ')} is empty; make the target optional or allow null or undefined, or add a converter.`,
+				);
+		} else outcome.expression = bridged.length ? build(literal('undefined')) : callExpr;
+
+		// The result is held once when it decides whether the field appears.
+		const returned = checker.getReturnTypeOfSignature(call.signature);
+		if (
+			site.targetOptional &&
+			site.binding !== undefined &&
+			(bridged.length || types.isEmpty(returned))
+		) {
+			const held: Expr = { kind: 'item', name: site.binding };
+			outcome.bind = { name: site.binding, value: outcome.expression };
+			outcome.expression = held;
+			outcome.guard = { kind: 'present', argument: held };
+		}
 	}
 
 	/** Find the one method whose types fit: this mapper's methods first, then the other mappers' mapping methods. */
@@ -1193,7 +1293,16 @@ export function analyze(
 
 		if (map?.via) {
 			const call = calls.resolve(map.via, method, scope.mapperClass, scope.file);
-			applyExplicit(site, outcome, call, formatMethodRef(map.via));
+			const label = formatMethodRef(map.via);
+			if (map.arguments)
+				applyArguments(
+					site,
+					outcome,
+					call,
+					label,
+					map.arguments.map((argument) => resolvePath(scope, argument, at)),
+				);
+			else applyExplicit(site, outcome, call, label);
 		} else if (opaque) {
 			infer(site, outcome);
 		} else if (planTuple(site, outcome)) {
@@ -1378,8 +1487,13 @@ export function analyze(
 					? sibling.parameters.map((parameter) => parameter.name.getText())
 					: [],
 			);
+			// The mapper's rules reach the sibling too, so they come back the same way.
+			const siblingTargets = inherit ? targetFieldsOf(sibling) : new Set<string>();
+			const inherited = (inherit?.classRules.rules ?? []).filter(([rule]) =>
+				siblingTargets.has(targetKey(rule)!.split('.')[0]!),
+			);
 			let mirrorable = 0;
-			for (const [rule] of rulesOf(sibling)) {
+			for (const [rule] of [...rulesOf(sibling), ...inherited]) {
 				if (rule.kind !== 'map') continue;
 				const mirrored = mirror(rule, values, parameters);
 				if (!mirrored) continue;
@@ -1426,6 +1540,19 @@ export function analyze(
 		return rules;
 	}
 
+	/** The fields of a mapping method's target: what it returns, or what an update fills. */
+	function targetFieldsOf(method: TypeScript.MethodDeclaration): Set<string> {
+		const signature = checker.getSignatureFromDeclaration(method);
+		if (!signature) return new Set();
+		const returned = checker.getReturnTypeOfSignature(signature);
+		const first = signature.parameters[0];
+		const target =
+			returned.flags & ts.TypeFlags.Void && first ? types.getSymbolType(first) : returned;
+		return new Set(
+			checker.getPropertiesOfType(checker.getNonNullableType(target)).map((p) => p.name),
+		);
+	}
+
 	function operandKey(operand: Operand): string {
 		return operand.kind === 'literal' ? operand.text : operand.path.join('.');
 	}
@@ -1444,6 +1571,8 @@ export function analyze(
 		if (rule.source.kind === 'path' && parameters.has(rule.source.path[0]!)) return undefined;
 		// A converted field keeps its rename; the way back is found by its types or named.
 		if (rule.via && operandKey(rule.target) === operandKey(rule.source)) return undefined;
+		// Several arguments make one value; nothing splits it again.
+		if (rule.arguments) return undefined;
 		return { kind: 'map', target: rule.source, source: rule.target };
 	}
 

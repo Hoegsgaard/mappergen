@@ -5448,3 +5448,172 @@ export abstract class Mapper {
 		assert.throws(() => generate(ts, f.project), expected);
 	});
 }
+
+const ARGUMENTS = `export interface Row { id: string; currency: string; rate: number | null; rateDate: Date | null; note: string }
+export interface Rate { currency: string; rate: number; rateDate: Date }
+export interface Dto { id: string; reference?: Rate; label: string }`;
+
+test('a rule hands a method several arguments; an empty one the method does not take leaves an optional target out', async (t) => {
+	// Arrange
+	const f = mappers(t, {
+		'Mapper.ts': `import { getMapper } from 'mappergen';
+${ARGUMENTS}
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map reference = RateMapping.toRate(currency, rate, rateDate)
+   * @map label = describe(., note)
+   */
+  abstract toDto(source: Row): Dto;
+  protected describe(row: Row, note: string): string { return \`\${row.id}:\${note}\`; }
+}
+/** @mapper */
+export abstract class RateMapping {
+  abstract toRate(currency: string, rate: number, rateDate: Date): Rate;
+}
+export const mapper = getMapper(Mapper);`,
+	});
+	const rateDate = new Date('2026-12-21');
+
+	// Act
+	const module = await executeFile(f, 'Mapper.js');
+	const full = module.mapper.toDto({ id: 'r1', currency: 'DKK', rate: 7.46, rateDate, note: 'n' });
+	const bare = module.mapper.toDto({ id: 'r2', currency: 'DKK', rate: null, rateDate, note: 'n' });
+
+	// Assert
+	assert.deepEqual(full, {
+		id: 'r1',
+		reference: { currency: 'DKK', rate: 7.46, rateDate },
+		label: 'r1:n',
+	});
+	assert.deepEqual(bare, { id: 'r2', label: 'r2:n' });
+});
+
+test('a method with several arguments fills a target that allows null, and @default steps in for an empty argument', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${ARGUMENTS}
+export interface Labelled { id: string; code: string | null; label: string }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map code = join(currency, rate)
+   * @map label = join(id, rate)
+   * @default label = "none"
+   */
+  abstract toLabelled(source: Row): Labelled;
+  protected join(left: string, right: number): string { return \`\${left}/\${right}\`; }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+	const row = { id: 'r1', currency: 'DKK', rate: null, rateDate: null, note: '' };
+
+	// Assert
+	assert.deepEqual(mapper.toLabelled({ ...row, rate: 2 }), {
+		id: 'r1',
+		code: 'DKK/2',
+		label: 'r1/2',
+	});
+	assert.deepEqual(mapper.toLabelled(row), { id: 'r1', code: null, label: 'none' });
+});
+
+for (const { name, rules, expected } of [
+	{
+		name: 'fewer arguments than the method takes',
+		rules: '@map label = describe(.)',
+		expected:
+			/Converter 'describe' takes 2 parameters; the rule gives one\. Name each argument, as @map label = describe\(\., \.\.\.\)/,
+	},
+	{
+		name: 'more arguments than the method takes',
+		rules: '@map label = describe(., note, id)',
+		expected: /Converter 'describe' takes 2 parameters; the rule gives 3/,
+	},
+	{
+		name: 'an argument the parameter cannot take',
+		rules: '@map label = describe(., rate)',
+		expected:
+			/Converter 'describe' cannot accept field 'rate' \(number \| null\) as argument 2 \(string\)/,
+	},
+	{
+		name: 'an empty argument when the target has to have a value',
+		rules: '@map label = describe(., maybe)',
+		expected:
+			/Field 'label': 'describe' is not called when field 'maybe' is empty; make the target optional/,
+	},
+]) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = fixture(
+			t,
+			`${ARGUMENTS}
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @ignore reference
+   * ${rules}
+   */
+  abstract toDto(source: Row & { maybe: string | null }): Dto;
+  protected describe(row: Row, note: string): string { return \`\${row.id}:\${note}\`; }
+}`,
+		);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('rejects several arguments on the element rule of a list mapping method', (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${ARGUMENTS}
+/** @mapper */
+export abstract class Mapper {
+  /** @map . = toDto(., note) */
+  abstract toDtos(source: Row[]): Dto[];
+  /** @ignore reference */
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+
+	// Act & Assert
+	assert.throws(
+		() => generate(ts, f.project),
+		/A list mapping method maps elements, not fields: write @map \. = mappingMethod\(\.\)/,
+	);
+});
+
+test('an inverse method mirrors a rename written on the mapper', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`export interface Place { id: string; address: { city: string } }
+export interface PlaceDto { id: string; city: string }
+/**
+ * @mapper
+ * @map city = address.city
+ */
+export abstract class Mapper {
+  abstract toDto(source: Place): PlaceDto;
+  /** @inverse toDto */
+  abstract toPlace(source: PlaceDto): Place;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ id: 'p1', address: { city: 'Aarhus' } }), {
+		id: 'p1',
+		city: 'Aarhus',
+	});
+	assert.deepEqual(mapper.toPlace({ id: 'p1', city: 'Aarhus' }), {
+		id: 'p1',
+		address: { city: 'Aarhus' },
+	});
+});

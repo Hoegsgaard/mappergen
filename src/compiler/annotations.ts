@@ -3,10 +3,11 @@ import type { Operand, Rule } from './model.js';
 const IDENTIFIER = String.raw`[A-Za-z_$][\w$]*`;
 const PATH = String.raw`\.|${IDENTIFIER}(?:\.${IDENTIFIER})*`;
 const METHOD = String.raw`${IDENTIFIER}(?:\.${IDENTIFIER})?`;
+const ARGUMENTS = String.raw`(?:${PATH})(?:\s*,\s*(?:${PATH}))*`;
 const LITERAL = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|-?\d+(?:\.\d+)?|true|false|null`;
 const OPERAND = String.raw`${LITERAL}|${PATH}`;
 const MAP = new RegExp(
-	String.raw`^(${OPERAND})\s*=\s*(?:(${METHOD})\s*\(\s*(${PATH})\s*\)|(${OPERAND}))$`,
+	String.raw`^(${OPERAND})\s*=\s*(?:(${METHOD})\s*\(\s*(${ARGUMENTS})\s*\)|(${OPERAND}))$`,
 );
 const FIELD_PATH = String.raw`${IDENTIFIER}(?:\.${IDENTIFIER})*`;
 const DEFAULT = new RegExp(String.raw`^(${FIELD_PATH})\s*=\s*(${LITERAL})$`);
@@ -15,7 +16,7 @@ const INVERSE = new RegExp(`^${IDENTIFIER}$`);
 const LITERAL_ONLY = new RegExp(`^(?:${LITERAL})$`);
 
 export const MAP_SYNTAX =
-	'Expected @map target = source, @map target = method(source), @map target = Mapper.method(source) or @map target = "constant", where \'.\' is the whole value.';
+	'Expected @map target = source, @map target = method(source), @map target = Mapper.method(source) or @map target = "constant", where \'.\' is the whole value and a method may take several sources: method(a, b).';
 export const DEFAULT_SYNTAX =
 	'Expected @default target = "value", with a string, number, boolean or null.';
 export const IGNORE_SYNTAX =
@@ -77,14 +78,16 @@ export function parseRule(
 	const target = match?.[1];
 	if (!match || !target) throw new Error(MAP_SYNTAX);
 	const [, , method, argument, source] = match;
+	const [first = '', ...rest] = (argument ?? '').split(/\s*,\s*/);
 	const rule: Rule = {
 		kind: 'map',
 		target: operand(target),
-		source: method ? { kind: 'path', path: path(argument ?? '') } : operand(source ?? ''),
+		source: method ? { kind: 'path', path: path(first) } : operand(source ?? ''),
 	};
 	if (method) {
-		const [first, second] = method.split('.');
-		if (first) rule.via = second ? { mapper: first, method: second } : { method: first };
+		const [owner, name] = method.split('.');
+		if (owner) rule.via = name ? { mapper: owner, method: name } : { method: owner };
+		if (rest.length) rule.arguments = rest.map(path);
 	}
 	return rule;
 }

@@ -88,6 +88,7 @@ fields need none: see [Finding a method by its types](#finding-a-method-by-its-t
 | `@map target = method(source)`        | Name the method yourself: a converter or a mapping method on this mapper.                 |
 | `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.                          |
 | `@map target = method(.)`             | Map the field from the whole source.                                                      |
+| `@map target = method(a, b)`          | Give the method several sources, each a path or `.`.                                      |
 | `@map target = "constant"`            | Set a target to a string, number, boolean or `null`.                                      |
 | `@default target = "value"`           | What an empty source value becomes, instead of what the target type says.                 |
 | `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself.             |
@@ -294,6 +295,29 @@ fields; a rule is always needed for that, since nothing else says which target t
 method serves. Converters must be public or protected instance methods without type
 parameters, and belong to their own mapper: only mapping methods are reached across
 mappers.
+
+A method may take several sources, each written as a path or `.`, in the order of
+its parameters. The method has to take exactly that many, and each value as it is
+read; a method with several parameters is never found by its types, only named:
+
+```ts
+/** @mapper */
+export abstract class ExpenseMapping {
+	/** @map referenceRate = CurrencyMapping.toRate(currency, referenceRate, referenceRateDate) */
+	abstract toDto(source: ExpenseRow): ExpenseDto;
+}
+
+/** @mapper */
+export abstract class CurrencyMapping {
+	abstract toRate(currency: Currency, rate: number, rateDate: Date): RateDto;
+}
+```
+
+An argument that may be `null` or `undefined` where the parameter takes neither
+keeps the method from being called: the target is then empty, following the rules
+under [Null and undefined](#null-and-undefined), so `referenceRate` above is left
+out when the row has no `referenceRate` or `referenceRateDate`. A target that has to
+have a value is an error, as with any empty source; a `@default` fills it instead.
 
 ## Nested objects
 
@@ -765,7 +789,8 @@ flattening, a default, an ignore or a path into one of several parameters says
 something about one direction only and stays where it was written. A rule the
 inverse method writes itself wins over an inherited one, also when the two meet at
 different depths, and the method still has to cover every target, with errors
-reported on the `@inverse` line when an inherited rename does not fit. An `@inverse`
+reported on the `@inverse` line when an inherited rename does not fit. A rename
+written on the mapper that reaches the sibling is mirrored the same way. An `@inverse`
 of a method with nothing to mirror is an error. Value mapping methods mirror their
 values the same way: `@map Done = COMPLETED` on `toStatus` gives
 `@map COMPLETED = Done` to an `@inverse toStatus` method.

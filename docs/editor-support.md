@@ -34,7 +34,8 @@ TypeScript 6.0.2 or later.
 - **Completion inside rules.** After `@map`, `@ignore` or `@default`, the target's
   fields, and after a dot in a target path, the fields of that nested target. In a
   rule on the mapper, the fields of every mapping method's target and sources. After
-  `=`, the source's fields, the mapper's methods and the other mappers;
+  `=`, the source's fields, the mapper's methods and the other mappers; inside a
+  method's parentheses, and again after each comma, the source's fields;
   after a dot, the fields of the nested object or the parameter, or the mapping methods
   of the other mapper; inside `method(`, the source's fields again. After `@inverse`,
   the sibling mapping methods. With several source parameters, the parameter names

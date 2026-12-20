@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.2.0 (2026-12-20)
+## 1.2.0 (2026-12-21)
 
 ### Added
 
@@ -9,6 +9,16 @@
   has none. A method's own rule for the field wins, `@map x = x` restores the plain
   copy, and a rule that applies nowhere or a method rule that repeats the mapper's is
   an error. The editor plugin completes and renames inside them.
+- A method in a rule may take several sources: `@map rate = CurrencyMapping.toRate(currency, rate, rateDate)`.
+  Each argument is a path or `.`, read as declared; an argument that may be empty
+  where the parameter takes no empty value leaves the target empty, the way an empty
+  source does. A method with several parameters is only reached by name.
+- `@inverse` mirrors a rename written on the mapper that reaches the sibling.
+
+### Changed
+
+- Naming a method with the wrong number of parameters now says how many it takes,
+  instead of that it cannot accept the source.
 
 ## 1.1.0 (2026-12-20)
 

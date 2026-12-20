@@ -113,7 +113,7 @@ export function createCopyPlanner(checker: TypeScript.TypeChecker, types: TypeTo
 		bridge: boolean,
 	): Expr | undefined {
 		const item = '__mappergenItem0';
-		const call: Expr = { kind: 'call', callee, argument: { kind: 'item', name: item } };
+		const call: Expr = { kind: 'call', callee, arguments: [{ kind: 'item', name: item }] };
 		if (!bridge || !types.isEmpty(from.element))
 			return { kind: 'map', of: to.kind, argument: expression, item, body: call };
 		const empty = types.emptyElement(to.element);

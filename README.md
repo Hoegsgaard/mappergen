@@ -161,6 +161,7 @@ line on the mapping method, read as "target gets source":
 | `@map target = method(source)`        | Name the method yourself: a converter or a mapping method.                                              |
 | `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.                                        |
 | `@map target = method(.)`             | Map the field from the whole source.                                                                    |
+| `@map target = method(a, b)`          | Give the method several sources, each a path or `.`.                                                    |
 | `@map target = "constant"`            | Set a target to a string, number, boolean or `null`.                                                    |
 | `@default target = "value"`           | What an empty source value becomes, instead of what the target type says.                               |
 | `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself.                           |

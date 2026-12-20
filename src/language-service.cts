@@ -9,7 +9,7 @@ type TS = typeof TypeScript;
 const RULE_TAGS = new Set(['map', 'default', 'ignore', 'inverse', 'patch']);
 const ERROR_CODE = 70001;
 /** `target = method(source)` or `target = source`, with the position of each part. */
-const RULE = /^(\S+)\s*=\s*(?:([\w$]+(?:\.[\w$]+)?)\s*\(\s*(\S*?)\s*\)|(\S*))\s*$/d;
+const RULE = /^(\S+)\s*=\s*(?:([\w$]+(?:\.[\w$]+)?)\s*\(\s*([^)]*?)\s*\)|(\S*))\s*$/d;
 
 /** A rule tag on a mapping method, with where its text sits in the file. */
 interface RuleSite {
@@ -257,7 +257,15 @@ function init(modules: { typescript: TS }): {
 			targetSegments(match[1]!, site.start + indices[1]![0]);
 			const sourceGroup = match[3] !== undefined ? 3 : 4;
 			const source = match[sourceGroup];
-			if (source) sourceSegments(source, site.start + indices[sourceGroup]![0]);
+			if (!source) return found;
+			const base = site.start + indices[sourceGroup]![0];
+			// A method's arguments are each a path of their own.
+			let offset = 0;
+			for (const part of source.split(',')) {
+				const name = part.trim();
+				if (name) sourceSegments(name, base + offset + part.indexOf(name));
+				offset += part.length + 1;
+			}
 			return found;
 		}
 
@@ -524,7 +532,11 @@ function init(modules: { typescript: TS }): {
 			if (site.name !== 'map') return [];
 			const rhs = written.slice(equals + 1).trimStart();
 			const open = rhs.indexOf('(');
-			if (open >= 0) return sourceFields(rhs.slice(open + 1).trimStart());
+			if (open >= 0) {
+				// After a comma, the next argument starts over.
+				const inner = rhs.slice(open + 1);
+				return sourceFields(inner.slice(inner.lastIndexOf(',') + 1).trimStart());
+			}
 			if (rhs.includes(' ')) return [];
 			const dot = rhs.lastIndexOf('.');
 			if (dot >= 0) {

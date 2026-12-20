@@ -79,7 +79,7 @@ export function printExpr(expr: Expr): string {
 		case 'literal':
 			return expr.text;
 		case 'call':
-			return `${expr.callee}(${printExpr(expr.argument)})`;
+			return `${expr.callee}(${expr.arguments.map(printExpr).join(', ')})`;
 		case 'copy':
 			return printCopy(expr.of, printExpr(expr.argument));
 		case 'map':

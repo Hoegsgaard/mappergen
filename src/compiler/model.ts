@@ -17,7 +17,14 @@ export type Operand = { kind: 'path'; path: Path } | { kind: 'literal'; text: st
 
 /** One parsed `@map`, `@default` or `@ignore` tag. */
 export type Rule =
-	| { kind: 'map'; target: Operand; source: Operand; via?: MethodRef }
+	| {
+			kind: 'map';
+			target: Operand;
+			source: Operand;
+			via?: MethodRef;
+			/** The arguments after `source`, when the method takes several. */
+			arguments?: Path[];
+	  }
 	| { kind: 'default'; target: Path; value: string }
 	| { kind: 'ignore'; target: Path }
 	/** `@ignore *`: every target that can do without a value and has no source is left out. */
@@ -40,7 +47,7 @@ export type Expr =
 	| { kind: 'access'; field: string; from?: Expr; optional?: boolean }
 	| { kind: 'item'; name: string }
 	| { kind: 'literal'; text: string }
-	| { kind: 'call'; callee: string; argument: Expr }
+	| { kind: 'call'; callee: string; arguments: Expr[] }
 	/** The collection as a new instance of its kind. */
 	| { kind: 'copy'; of: CollectionKind; argument: Expr }
 	/** A new collection of the same kind, each value made by `body` from `item`. */

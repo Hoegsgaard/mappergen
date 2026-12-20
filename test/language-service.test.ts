@@ -413,3 +413,43 @@ export abstract class Mapper {
 		['city'],
 	);
 });
+
+test("a method's arguments complete and rename each as a source path of its own", (t) => {
+	// Arrange
+	const e = editor(
+		t,
+		`import type { SensorRow, SensorDto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map name = join(sensorName, address.city)
+   * @map city = join(id, address.
+   */
+  abstract toDto(source: SensorRow): SensorDto;
+  protected join(left: string, right: string): string { return left + right; }
+}`,
+	);
+	const models = readFileSync(e.modelsFile, 'utf8');
+
+	// Act
+	const completions = e.plugin.getCompletionsAtPosition(
+		e.source,
+		e.after('join(id, address.'),
+		undefined,
+	);
+	const locations = e.plugin.findRenameLocations(
+		e.modelsFile,
+		models.indexOf('city: string') + 1,
+		false,
+		false,
+		{},
+	);
+
+	// Assert
+	assert.deepEqual(completions?.entries.map((entry) => entry.name).sort(), ['city', 'street']);
+	const inRules = (locations ?? []).filter((location) => location.fileName === e.source);
+	assert.deepEqual(
+		inRules.map((location) => e.textAt(location.textSpan)),
+		['city'],
+	);
+});
