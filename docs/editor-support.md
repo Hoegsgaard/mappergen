@@ -43,6 +43,9 @@ TypeScript 6.0.2 or later.
 - **Rename.** Renaming a property on a source or target type also rewrites the rules
   that spell it, including nested source paths such as `address.city`. Starting the
   rename from inside a rule renames the property itself and every rule naming it.
+- **Quick fixes.** On an unmapped target, ignore it; on a rule without effect, remove
+  it; on a misspelled tag, correct it; on a field nothing maps, add the converter the
+  message suggests as a stub to fill in; on a converter nothing uses, remove it.
 
 ## What it does not do
 

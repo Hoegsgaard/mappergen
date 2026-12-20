@@ -22,7 +22,7 @@ export type Rule =
 			target: Operand;
 			source: Operand;
 			via?: MethodRef;
-			/** The arguments after `source`, when the method takes several. */
+			/** The arguments after `source`, when the method takes several; empty when it takes none. */
 			arguments?: Path[];
 	  }
 	| { kind: 'default'; target: Path; value: string }

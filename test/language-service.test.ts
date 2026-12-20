@@ -453,3 +453,167 @@ export abstract class Mapper {
 		['city'],
 	);
 });
+
+/** The file as the editor would have it after applying one fix. */
+function applied(text: string, fix: ts.CodeFixAction): string {
+	const changes = [...fix.changes[0]!.textChanges].sort((a, b) => b.span.start - a.span.start);
+	for (const change of changes)
+		text =
+			text.slice(0, change.span.start) +
+			change.newText +
+			text.slice(change.span.start + change.span.length);
+	return text;
+}
+
+const FIX_MODELS = `export interface Row { id: string; when: Date; name: string }
+export interface Dto { id: string; when: string; name: string; label?: string }`;
+
+for (const { name, mapper, fixName, expected } of [
+	{
+		name: 'ignores an unmapped target, writing the comment when the method has none',
+		mapper: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'label'>;
+}`,
+		fixName: 'mappergenIgnore',
+		expected: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  /** @ignore label */
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'label'>;
+}`,
+	},
+	{
+		name: 'ignores an unmapped target, opening a one-line comment up',
+		mapper: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  /** @map when = toText(when) */
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'when' | 'label'>;
+  protected toText(value: Date): string { return value.toISOString(); }
+}`,
+		fixName: 'mappergenIgnore',
+		expected: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map when = toText(when)
+   * @ignore label
+   */
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'when' | 'label'>;
+  protected toText(value: Date): string { return value.toISOString(); }
+}`,
+	},
+	{
+		name: 'removes a rule without effect, and the comment when it was alone',
+		mapper: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  /** @map name = name */
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'name'>;
+}`,
+		fixName: 'mappergenRemoveRule',
+		expected: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'name'>;
+}`,
+	},
+	{
+		name: 'removes a rule without effect from a comment with others',
+		mapper: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map name = name
+   * @ignore label
+   */
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'name' | 'label'>;
+}`,
+		fixName: 'mappergenRemoveRule',
+		expected: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @ignore label
+   */
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'name' | 'label'>;
+}`,
+	},
+	{
+		name: 'adds the converter the error suggests',
+		mapper: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'when'>;
+}`,
+		fixName: 'mappergenAddConverter',
+		expected: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'when'>;
+
+  protected dateToString(value: Date): string {
+    throw new Error('Not implemented');
+  }
+}`,
+	},
+	{
+		name: 'removes a converter nothing uses',
+		mapper: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Pick<Dto, 'id'>;
+
+  protected unused(value: Date): string { return value.toISOString(); }
+}`,
+		fixName: 'mappergenRemoveConverter',
+		expected: `import type { Row, Dto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Pick<Dto, 'id'>;
+}`,
+	},
+]) {
+	test(`quick fix ${name}`, (t) => {
+		// Arrange
+		const e = editor(t, mapper, FIX_MODELS);
+		const diagnostics = e.plugin
+			.getSemanticDiagnostics(e.source)
+			.filter((diagnostic) => diagnostic.source === 'mappergen');
+		assert.ok(diagnostics.length, 'an error to fix');
+
+		// Act
+		const fixes = diagnostics.flatMap((diagnostic) =>
+			e.plugin.getCodeFixesAtPosition(
+				e.source,
+				diagnostic.start!,
+				diagnostic.start! + diagnostic.length!,
+				[70001],
+				{},
+				{},
+			),
+		);
+		const fix = fixes.find((candidate) => candidate.fixName === fixName);
+
+		// Assert
+		assert.ok(fix, `${fixName} among ${fixes.map((candidate) => candidate.fixName)}`);
+		assert.equal(applied(readFileSync(e.source, 'utf8'), fix), expected);
+	});
+}
+
+test('the plugin lists its error code as fixable', (t) => {
+	// Arrange
+	const e = editor(
+		t,
+		`import type { SensorRow, SensorDto } from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: SensorRow): SensorDto;
+}`,
+	);
+
+	// Act & Assert
+	assert.ok(e.plugin.getSupportedCodeFixes(e.source).includes('70001'));
+});

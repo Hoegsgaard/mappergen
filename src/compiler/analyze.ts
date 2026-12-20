@@ -687,11 +687,12 @@ export function analyze(
 		call: ResolvedCall,
 		label: string,
 		rest: readonly Resolved[],
+		nullary: boolean,
 	): void {
 		const kind = call.generated ? 'Mapping method' : 'Converter';
 		const parameters = call.signature.parameters.map((parameter) => types.getSymbolType(parameter));
 		const values = [
-			{ access: site.access, readType: site.readType, what: site.what },
+			...(nullary ? [] : [{ access: site.access, readType: site.readType, what: site.what }]),
 			...rest.map((resolved) => {
 				const name = [resolved.root.name, ...resolved.fieldPath].filter(Boolean).join('.');
 				return {
@@ -704,7 +705,7 @@ export function analyze(
 		if (parameters.length !== values.length)
 			fail(
 				site.method,
-				`${kind} '${label}' takes ${parameters.length} parameters; the rule gives ${values.length}.`,
+				`${kind} '${label}' takes ${parameters.length} parameters; the rule gives ${values.length || 'none'}.`,
 			);
 
 		const bridged: typeof values = [];
@@ -1243,7 +1244,13 @@ export function analyze(
 		}
 
 		// `.` or a bare parameter name maps from the whole value, which no field access or optionality applies to.
-		const resolved = resolvePath(scope, path, at);
+		// A method taking nothing reads nothing; the first parameter stands in for the site.
+		const nullary = map?.via !== undefined && map.arguments?.length === 0;
+		const [firstRoot] = scope.roots;
+		const resolved =
+			nullary && firstRoot
+				? { access: firstRoot.access, readType: firstRoot.type, root: firstRoot, fieldPath: [] }
+				: resolvePath(scope, path, at);
 		const { access, symbol, root, fieldPath } = resolved;
 		const sourceName = path.length ? path.join('.') : undefined;
 		const what = sourceName === undefined ? 'the source' : `field '${sourceName}'`;
@@ -1301,6 +1308,7 @@ export function analyze(
 					call,
 					label,
 					map.arguments.map((argument) => resolvePath(scope, argument, at)),
+					nullary,
 				);
 			else applyExplicit(site, outcome, call, label);
 		} else if (opaque) {
@@ -1827,7 +1835,8 @@ export function analyze(
 		}
 		if (!declared) fail(mapperClass, 'A mapper must declare at least one abstract mapping method.');
 		// A method that failed may be the one the rule was for.
-		if (methods.length === declared)
+		if (methods.length === declared) {
+			complete.add(mapperClass);
 			for (const [rule, tag] of classRules.rules)
 				if (!classRules.applied.has(tag))
 					diagnostics.collect(() =>
@@ -1836,8 +1845,47 @@ export function analyze(
 							`'${tagText(tag)}' changes nothing: no mapping method has a target '${targetKey(rule)!.split('.')[0]}'.`,
 						),
 					);
+		}
 
 		return { name: mapperClass.name.text, end: mapperClass.end, methods };
+	}
+
+	/** Whether the class's own code calls `this.name` anywhere. */
+	function calledInClass(mapperClass: TypeScript.ClassDeclaration, name: string): boolean {
+		const visit = (node: TypeScript.Node): boolean =>
+			(ts.isPropertyAccessExpression(node) &&
+				node.expression.kind === ts.SyntaxKind.ThisKeyword &&
+				node.name.text === name) ||
+			(ts.isElementAccessExpression(node) &&
+				node.expression.kind === ts.SyntaxKind.ThisKeyword &&
+				ts.isStringLiteral(node.argumentExpression) &&
+				node.argumentExpression.text === name) ||
+			ts.forEachChild(node, visit) === true;
+		return visit(mapperClass);
+	}
+
+	/** A protected converter nothing reaches is dead code; a public one may be called from outside. */
+	function checkConverters(mapperClass: TypeScript.ClassDeclaration): void {
+		for (const member of mapperClass.members) {
+			if (
+				!ts.isMethodDeclaration(member) ||
+				!ts.isIdentifier(member.name) ||
+				!member.body ||
+				!hasModifier(ts, member, ts.SyntaxKind.ProtectedKeyword) ||
+				hasModifier(ts, member, ts.SyntaxKind.StaticKeyword) ||
+				member.typeParameters?.length ||
+				calls.isUsed(member) ||
+				calledInClass(mapperClass, member.name.text)
+			)
+				continue;
+			const name = member.name.text;
+			diagnostics.collect(() =>
+				fail(
+					member.name,
+					`Converter '${name}' is never used: no rule names it and no field has its types. Remove it, or name it with @map target = ${name}(source).`,
+				),
+			);
+		}
 	}
 
 	/** A class that is not a mapper but carries a tag spelled almost like @mapper was meant to be one. */
@@ -1849,6 +1897,7 @@ export function analyze(
 		}
 	}
 
+	const complete = new Set<TypeScript.ClassDeclaration>();
 	const plans: FilePlan[] = [];
 	for (const file of mappedFiles) {
 		const mappers: MapperPlan[] = [];
@@ -1870,5 +1919,8 @@ export function analyze(
 			imports: imports.forFile(file.fileName),
 		});
 	}
+	// Only once every mapper is planned is it known what nothing calls.
+	if (diagnostics.entries.length === 0)
+		for (const mapperClass of complete) checkConverters(mapperClass);
 	return plans;
 }

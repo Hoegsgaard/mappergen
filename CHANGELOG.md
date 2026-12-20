@@ -14,6 +14,14 @@
   where the parameter takes no empty value leaves the target empty, the way an empty
   source does. A method with several parameters is only reached by name.
 - `@inverse` mirrors a rename written on the mapper that reaches the sibling.
+- A public converter on another mapper can be named like a mapping method,
+  `@map amount = CurrencyMapping.decimalToNumber(amount)`.
+- A method that takes nothing is named `method()`: `@map version = apiVersion()`.
+- A protected converter that no rule names, no field has the types for and no code in
+  the class calls is an error, like a rule without effect.
+- Quick fixes in the editor plugin: ignore an unmapped target, remove a rule without
+  effect, correct a misspelled tag, add the converter an error suggests, remove an
+  unused converter.
 
 ### Changed
 

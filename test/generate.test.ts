@@ -1671,7 +1671,7 @@ export abstract class SensorMapping {
   abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
 }`,
 		},
-		expected: /'UserMapping.missing' is not a mapping method on 'UserMapping'/,
+		expected: /'UserMapping.missing' is not a method on 'UserMapping'/,
 	},
 	{
 		name: 'rejects a method name with too many qualifiers',
@@ -2659,7 +2659,7 @@ test('a converter is found by its types when the field cannot be copied', async 
 export abstract class Mapper {
   abstract toDto(source: { amount: Decimal; note: string }): { amount: number; note: string };
   protected toNumber(value: Decimal): number { return Number(value.text); }
-  protected trim(value: string): string { return value.trim(); }
+  trim(value: string): string { return value.trim(); }
 }`,
 	);
 
@@ -2681,7 +2681,7 @@ test('a converter declared for the nullable type wins over one that needs bridgi
 /** @mapper */
 export abstract class Mapper {
   abstract toDto(source: { amount: Decimal | null }): { amount: number | undefined };
-  protected toNumber(value: Decimal): number { return 1; }
+  toNumber(value: Decimal): number { return 1; }
   protected toOptionalNumber(value: Decimal | null): number | undefined { return value === null ? undefined : 2; }
 }`,
 	);
@@ -5616,4 +5616,121 @@ export abstract class Mapper {
 		id: 'p1',
 		address: { city: 'Aarhus' },
 	});
+});
+
+const SHARED = `import { getMapper } from 'mappergen';
+export class Decimal { constructor(readonly text: string) {} }
+export interface Row { id: string; amount: Decimal; createdAt: Date }
+export interface Dto { id: string; amount: number; stamp: string; version: string }
+/** @mapper */
+export abstract class SharedMapping {
+  abstract toTag(source: { id: string }): { id: string };
+  decimalToNumber(value: Decimal): number { return Number(value.text); }
+  stampOf(value: Date): string { return value.toISOString(); }
+}`;
+
+test('a public converter on another mapper is named like a mapping method; a method taking nothing is named with ()', async (t) => {
+	// Arrange
+	const f = mappers(t, {
+		'Mapper.ts': `${SHARED}
+/** @mapper */
+export abstract class RowMapping {
+  /**
+   * @map amount = SharedMapping.decimalToNumber(amount)
+   * @map stamp = SharedMapping.stampOf(createdAt)
+   * @map version = apiVersion()
+   */
+  abstract toDto(source: Row): Dto;
+  protected apiVersion(): string { return 'v1'; }
+}
+export const rows = getMapper(RowMapping);`,
+	});
+	const createdAt = new Date('2026-12-21T00:00:00.000Z');
+
+	// Act
+	const module = await executeFile(f, 'Mapper.js');
+
+	// Assert
+	assert.deepEqual(module.rows.toDto({ id: 'r1', amount: new module.Decimal('2.5'), createdAt }), {
+		id: 'r1',
+		amount: 2.5,
+		stamp: '2026-12-21T00:00:00.000Z',
+		version: 'v1',
+	});
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'a protected converter named on another mapper',
+		mapper: `/** @mapper */
+export abstract class RowMapping {
+  /** @map stamp = SharedMapping.hidden(createdAt) */
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'stamp'>;
+}
+/** @mapper */
+export abstract class OtherMapping {
+  abstract toTag(source: { id: string }): { id: string };
+  protected hidden(value: Date): string { return value.toISOString(); }
+}`.replace('SharedMapping.hidden', 'OtherMapping.hidden'),
+		expected:
+			/'OtherMapping.hidden' is a converter on another mapper; a public instance method without type parameters can be called from here/,
+	},
+	{
+		name: 'a method taking nothing given the source',
+		mapper: `/** @mapper */
+export abstract class RowMapping {
+  /** @map version = apiVersion(.) */
+  abstract toDto(source: { id: string }): { id: string; version: string };
+  protected apiVersion(): string { return 'v1'; }
+}`,
+		expected: /Converter 'apiVersion' takes 0 parameters; the rule gives one/,
+	},
+	{
+		name: 'a method taking one value given none',
+		mapper: `/** @mapper */
+export abstract class RowMapping {
+  /** @map stamp = stampOf() */
+  abstract toDto(source: Row): Pick<Dto, 'id' | 'stamp'>;
+  protected stampOf(value: Date): string { return value.toISOString(); }
+}`,
+		expected: /Converter 'stampOf' takes 1 parameters; the rule gives none/,
+	},
+	{
+		name: 'a protected converter nothing reaches',
+		mapper: `/** @mapper */
+export abstract class RowMapping {
+  abstract toDto(source: { id: string }): { id: string };
+  protected unused(value: Date): string { return value.toISOString(); }
+}`,
+		expected:
+			/Converter 'unused' is never used: no rule names it and no field has its types\. Remove it, or name it with @map target = unused\(source\)/,
+	},
+]) {
+	test(`rejects ${name}`, (t) => {
+		// Arrange
+		const f = mappers(t, { 'Mapper.ts': `${SHARED}\n${mapper}` });
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('a protected converter called from another converter is in use', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`/** @mapper */
+export abstract class Mapper {
+  /** @map label = describe(.) */
+  abstract toDto(source: { id: string }): { id: string; label: string };
+  protected describe(row: { id: string }): string { return this.upper(row.id); }
+  protected upper(value: string): string { return value.toUpperCase(); }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ id: 'a' }), { id: 'a', label: 'A' });
 });

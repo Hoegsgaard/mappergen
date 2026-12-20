@@ -3,7 +3,7 @@ import type TypeScript from '@typescript/typescript6';
 
 import { analyze } from './compiler/analyze.js';
 import { createDiagnostics, type DiagnosticEntry } from './compiler/diagnostics.js';
-import { hasModifier, isMapper, jsDocTags } from './compiler/syntax.js';
+import { hasModifier, isMapper, jsDocTags, tagText } from './compiler/syntax.js';
 
 type TS = typeof TypeScript;
 const RULE_TAGS = new Set(['map', 'default', 'ignore', 'inverse', 'patch']);
@@ -546,6 +546,222 @@ function init(modules: { typescript: TS }): {
 				return sourceFields(rhs);
 			}
 			return [...sourceFields(rhs), ...methodsOf(site.mapperClass, false), ...otherMappers()];
+		}
+
+		proxy.getSupportedCodeFixes = (fileName) => [
+			...service.getSupportedCodeFixes(fileName),
+			String(ERROR_CODE),
+		];
+
+		proxy.getCodeFixesAtPosition = (
+			fileName,
+			start,
+			end,
+			errorCodes,
+			formatOptions,
+			preferences,
+		) => {
+			const prior = service.getCodeFixesAtPosition(
+				fileName,
+				start,
+				end,
+				errorCodes,
+				formatOptions,
+				preferences,
+			);
+			if (!errorCodes.includes(ERROR_CODE)) return prior;
+			const program = service.getProgram();
+			const file = program?.getSourceFile(fileName);
+			if (!program || !file || !file.text.includes('@map')) return prior;
+			const fixes = entriesOf(program)
+				.filter(
+					(entry) =>
+						entry.fileName === file.fileName &&
+						entry.start <= end &&
+						entry.start + entry.length >= start,
+				)
+				.flatMap((entry) => fixesFor(file, entry));
+			return fixes.length ? [...prior, ...fixes] : prior;
+		};
+
+		/** The declaration an error is reported on: the method or class, or the one a tag belongs to. */
+		function declarationAt(
+			file: TypeScript.SourceFile,
+			position: number,
+		): TypeScript.MethodDeclaration | TypeScript.ClassDeclaration | undefined {
+			let node = tokenAt(file, position);
+			// A tag sits in the comment before its declaration, which no child node covers.
+			const children: readonly TypeScript.Node[] | undefined =
+				node && ts.isSourceFile(node)
+					? node.statements
+					: node && ts.isClassDeclaration(node)
+						? node.members
+						: undefined;
+			const owner = children?.find(
+				(child) => child.getFullStart() <= position && position < child.getStart(file),
+			);
+			if (owner) node = owner;
+			while (node && !ts.isMethodDeclaration(node) && !ts.isClassDeclaration(node))
+				node = node.parent;
+			return node;
+		}
+
+		function lineStartOf(text: string, position: number): number {
+			return text.lastIndexOf('\n', position - 1) + 1;
+		}
+
+		function indentOf(text: string, position: number): string {
+			const start = lineStartOf(text, position);
+			return /^[ \t]*/.exec(text.slice(start, position))![0];
+		}
+
+		function fix(
+			file: TypeScript.SourceFile,
+			fixName: string,
+			description: string,
+			span: TypeScript.TextSpan,
+			newText: string,
+		): TypeScript.CodeFixAction {
+			return {
+				fixName,
+				description,
+				changes: [{ fileName: file.fileName, textChanges: [{ span, newText }] }],
+			};
+		}
+
+		/** Add a tag to a declaration's JSDoc, opening a one-line comment up or writing a new one. */
+		function addTag(
+			file: TypeScript.SourceFile,
+			node: TypeScript.Node,
+			tag: string,
+		): { span: TypeScript.TextSpan; newText: string } {
+			const text = file.text;
+			const doc = ts.getJSDocCommentsAndTags(node).find(ts.isJSDoc);
+			const indent = indentOf(text, node.getStart(file));
+			if (!doc)
+				return {
+					span: { start: node.getStart(file), length: 0 },
+					newText: `/** ${tag} */\n${indent}`,
+				};
+			const docText = text.slice(doc.getStart(file), doc.end);
+			if (docText.includes('\n')) {
+				const closing = lineStartOf(text, doc.end - 2);
+				return { span: { start: closing, length: 0 }, newText: `${indent} * ${tag}\n` };
+			}
+			const inner = docText.slice(3, -2).trim();
+			return {
+				span: { start: doc.getStart(file), length: docText.length },
+				newText: `/**\n${indent} * ${inner}\n${indent} * ${tag}\n${indent} */`,
+			};
+		}
+
+		/** Take a tag out of its JSDoc, and the comment with it when nothing else is left. */
+		function removeTag(
+			file: TypeScript.SourceFile,
+			tag: TypeScript.JSDocTag,
+		): { span: TypeScript.TextSpan; newText: string } {
+			const text = file.text;
+			const doc = tag.parent as TypeScript.JSDoc;
+			const alone = (doc.tags?.length ?? 0) === 1 && !doc.comment;
+			if (alone) {
+				const owner = doc.parent;
+				return {
+					span: { start: doc.getStart(file), length: owner.getStart(file) - doc.getStart(file) },
+					newText: '',
+				};
+			}
+			const tagStart = tag.getStart(file);
+			const docStart = doc.getStart(file);
+			if (lineStartOf(text, tagStart) <= docStart) {
+				// A one-line comment with several tags: cut this tag and the space after it.
+				const next = doc.tags?.find((other) => other.getStart(file) > tagStart);
+				const end = next ? next.getStart(file) : doc.end - 2;
+				return { span: { start: tagStart, length: end - tagStart }, newText: '' };
+			}
+			const lineStart = lineStartOf(text, tagStart);
+			const lineEnd = text.indexOf('\n', tagStart) + 1;
+			return { span: { start: lineStart, length: lineEnd - lineStart }, newText: '' };
+		}
+
+		function fixesFor(
+			file: TypeScript.SourceFile,
+			entry: DiagnosticEntry,
+		): TypeScript.CodeFixAction[] {
+			const text = file.text;
+			const declaration = declarationAt(file, entry.start);
+			if (!declaration) return [];
+			const tag = jsDocTags(ts, declaration).find(
+				(candidate) => candidate.getStart(file) === entry.start,
+			);
+			const fixes: TypeScript.CodeFixAction[] = [];
+
+			const unmapped = /^Unmapped target '([^']+)'/.exec(entry.message);
+			if (unmapped && ts.isMethodDeclaration(declaration)) {
+				const target = unmapped[1]!;
+				const { span, newText } = addTag(file, declaration, `@ignore ${target}`);
+				fixes.push(fix(file, 'mappergenIgnore', `Ignore target '${target}'`, span, newText));
+			}
+
+			if (
+				tag &&
+				/changes nothing|is already a rule on the mapper|^Duplicate /.test(entry.message)
+			) {
+				const { span, newText } = removeTag(file, tag);
+				fixes.push(
+					fix(
+						file,
+						'mappergenRemoveRule',
+						`Remove '@${tag.tagName.text} ${tagText(tag)}'`,
+						span,
+						newText,
+					),
+				);
+			}
+
+			const unknown = /^Unknown tag '@(\w+)'\. Did you mean '@(\w+)'\?/.exec(entry.message);
+			if (unknown && tag) {
+				const span = { start: tag.tagName.getStart(file), length: tag.tagName.getWidth(file) };
+				fixes.push(
+					fix(file, 'mappergenRenameTag', `Change to '@${unknown[2]}'`, span, unknown[2]!),
+				);
+			}
+
+			const converter = /Add a converter such as (.+?) to the mapper/.exec(entry.message);
+			if (converter) {
+				const mapperClass = ts.isClassDeclaration(declaration) ? declaration : declaration.parent;
+				if (ts.isClassDeclaration(mapperClass)) {
+					const [member] = mapperClass.members;
+					const indent = member ? indentOf(text, member.getStart(file)) : '\t';
+					const closing = lineStartOf(text, mapperClass.end - 1);
+					const signature = converter[1]!;
+					const body = `\n${indent}protected ${signature} {\n${indent}${indent || '\t'}throw new Error('Not implemented');\n${indent}}\n`;
+					fixes.push(
+						fix(
+							file,
+							'mappergenAddConverter',
+							`Add converter '${signature}'`,
+							{ start: closing, length: 0 },
+							body,
+						),
+					);
+				}
+			}
+
+			const unused = /^Converter '(\w+)' is never used/.exec(entry.message);
+			if (unused && ts.isMethodDeclaration(declaration)) {
+				const start = lineStartOf(text, declaration.getFullStart() + 1);
+				const end = text.indexOf('\n', declaration.end) + 1 || declaration.end;
+				fixes.push(
+					fix(
+						file,
+						'mappergenRemoveConverter',
+						`Remove converter '${unused[1]}'`,
+						{ start, length: end - start },
+						'',
+					),
+				);
+			}
+			return fixes;
 		}
 
 		return proxy;

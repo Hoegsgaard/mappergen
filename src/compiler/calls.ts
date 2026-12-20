@@ -33,6 +33,8 @@ export interface CallResolver {
 	): ResolvedCall;
 	/** Every one-parameter method a rule could name without an error, this mapper's first, then the other mappers' mapping methods. */
 	candidates(mapperClass: TypeScript.ClassDeclaration): MethodCandidate[][];
+	/** Whether some rule names the method or some field is mapped by it. */
+	isUsed(declaration: TypeScript.MethodDeclaration): boolean;
 	/** How generated code in `file` calls a candidate. */
 	calleeFor(
 		candidate: MethodCandidate,
@@ -171,6 +173,7 @@ export function createCallResolver(
 			);
 		}
 
+		used.add(declaration);
 		return {
 			callee: `this.${ref.method}`,
 			signature: signatureOf(declaration, label),
@@ -178,15 +181,15 @@ export function createCallResolver(
 		};
 	}
 
-	function resolveMapper(
+	/** The mapper a qualifier names: an import in scope at `at`, or a mapper of that name in the project. */
+	function findMapper(
 		qualifier: string,
 		label: string,
-		method: TypeScript.MethodDeclaration,
-		file: TypeScript.SourceFile,
-	): { owner: TypeScript.ClassDeclaration; reference: string } {
+		at: TypeScript.Node,
+	): { owner: TypeScript.ClassDeclaration; inScope: boolean } {
 		const alias = checker.resolveName(
 			qualifier,
-			method,
+			at,
 			ts.SymbolFlags.Class | ts.SymbolFlags.Alias,
 			false,
 		);
@@ -197,27 +200,23 @@ export function createCallResolver(
 		if (symbol && declaration) {
 			if (!isMapper(ts, declaration))
 				fail(
-					method,
+					at,
 					`'${label}': '${qualifier}' must be a @mapper class in scope or in the mapping project.`,
 				);
 			// Only a mapper the build generates ever receives its marker.
 			if (!roots.includes(declaration.getSourceFile().fileName))
 				fail(
-					method,
+					at,
 					`'${label}': '${qualifier}' is not part of the mapping project, so it is never generated.`,
 				);
-			// An erased import leaves nothing to call, so generate one instead.
-			// The mapper is imported under the name it exports, not a local alias.
-			const reference = isTypeOnlyImport(ts, alias)
-				? referenceMapper(file, declaration, qualifier, symbol.name)
-				: qualifier;
-			return { owner: declaration, reference };
+			// An erased import leaves nothing to call at runtime.
+			return { owner: declaration, inScope: !isTypeOnlyImport(ts, alias) };
 		}
 
 		const candidates = mappersByName.get(qualifier) ?? [];
 		if (candidates.length > 1)
 			fail(
-				method,
+				at,
 				`'${label}': '${qualifier}' names more than one @mapper class in the project (${candidates
 					.map((candidate) => candidate.getSourceFile().fileName)
 					.join(', ')}). Import the one you mean, or rename one.`,
@@ -225,13 +224,27 @@ export function createCallResolver(
 		const [found] = candidates;
 		if (!found)
 			fail(
-				method,
+				at,
 				`'${label}': '${qualifier}' must be a @mapper class in scope or in the mapping project.`,
 			);
-		// Looked up by name, so the qualifier is the exported name.
-		return { owner: found, reference: referenceMapper(file, found, qualifier, qualifier) };
+		return { owner: found, inScope: false };
 	}
 
+	function resolveMapper(
+		qualifier: string,
+		label: string,
+		method: TypeScript.MethodDeclaration,
+		file: TypeScript.SourceFile,
+	): { owner: TypeScript.ClassDeclaration; reference: string } {
+		const { owner, inScope } = findMapper(qualifier, label, method);
+		// A mapper not in scope is imported under the name it exports, not a local alias.
+		const reference = inScope
+			? qualifier
+			: referenceMapper(file, owner, qualifier, owner.name?.text ?? qualifier);
+		return { owner, reference };
+	}
+
+	const used = new Set<TypeScript.MethodDeclaration>();
 	function isMappingMethod(declaration: TypeScript.MethodDeclaration): boolean {
 		return hasModifier(ts, declaration, ts.SyntaxKind.AbstractKeyword) && isPublic(declaration);
 	}
@@ -255,7 +268,7 @@ export function createCallResolver(
 			for (const member of owner.members) {
 				if (!ts.isMethodDeclaration(member) || !ts.isIdentifier(member.name)) continue;
 				const generated = isMappingMethod(member);
-				// Converters belong to their own mapper; only mapping methods are reached across mappers.
+				// Converters are found on their own mapper; across mappers, only mapping methods are found. A rule may still name a public one.
 				if (!generated && !(local && isConverter(member))) continue;
 				const signature = checker.getSignatureFromDeclaration(member);
 				if (!signature || signature.parameters.length !== 1) continue;
@@ -283,6 +296,7 @@ export function createCallResolver(
 		file: TypeScript.SourceFile,
 	): string {
 		const name = candidate.declaration.name.getText();
+		used.add(candidate.declaration);
 		if (candidate.owner === mapperClass) return `this.${name}`;
 		imports.add(file.fileName, RUNTIME_ALIAS, 'mappergen', {
 			kind: 'named',
@@ -317,21 +331,29 @@ export function createCallResolver(
 
 		const candidates = methodsNamed(owner, ref.method);
 		const mapping = candidates.find((m) => hasModifier(ts, m, ts.SyntaxKind.AbstractKeyword));
-		if (!mapping)
+		const converter = candidates.find((m) => !!m.body);
+		const declaration = mapping ?? converter;
+		if (!declaration) fail(method, `'${label}' is not a method on '${ref.mapper}'.`);
+		if (mapping) {
+			if (!isPublic(mapping)) fail(method, `Mapping method '${label}' must be public.`);
+		} else if (!isConverter(declaration) || !isPublic(declaration))
 			fail(
 				method,
-				candidates.some((m) => !!m.body)
-					? `'${label}' is a converter; another mapper can only call mapping methods.`
-					: `'${label}' is not a mapping method on '${ref.mapper}'.`,
+				`'${label}' is a converter on another mapper; a public instance method without type parameters can be called from here.`,
 			);
-		if (!isPublic(mapping)) fail(method, `Mapping method '${label}' must be public.`);
 
+		used.add(declaration);
 		return {
 			callee: `${RUNTIME_ALIAS}(${reference}).${ref.method}`,
-			signature: signatureOf(mapping, label),
-			generated: true,
+			signature: signatureOf(declaration, label),
+			generated: mapping !== undefined,
 		};
 	}
 
-	return { resolve, candidates, calleeFor };
+	return {
+		resolve,
+		candidates,
+		calleeFor,
+		isUsed: (declaration) => used.has(declaration),
+	};
 }

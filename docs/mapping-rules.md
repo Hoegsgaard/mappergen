@@ -89,6 +89,8 @@ fields need none: see [Finding a method by its types](#finding-a-method-by-its-t
 | `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.                          |
 | `@map target = method(.)`             | Map the field from the whole source.                                                      |
 | `@map target = method(a, b)`          | Give the method several sources, each a path or `.`.                                      |
+| `@map target = method()`              | Fill the target from a method that takes nothing.                                         |
+| `@map target = Mapper.converter(a)`   | A public converter on another mapper, by name.                                            |
 | `@map target = "constant"`            | Set a target to a string, number, boolean or `null`.                                      |
 | `@default target = "value"`           | What an empty source value becomes, instead of what the target type says.                 |
 | `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself.             |
@@ -293,8 +295,14 @@ export abstract class SensorMapping {
 `describe(.)` receives the whole source, for a target that is computed from several
 fields; a rule is always needed for that, since nothing else says which target the
 method serves. Converters must be public or protected instance methods without type
-parameters, and belong to their own mapper: only mapping methods are reached across
-mappers.
+parameters. A protected converter that no rule names and no field has the types for
+is dead code, and an error: remove it, or name it.
+
+A converter belongs to its mapper: it is found by its types there and nowhere else.
+A public one can still be named from another mapper, the way a mapping method is:
+`@map amount = CurrencyMapping.decimalToNumber(amount)`. That keeps what maps a
+field readable from the rule, at the cost of one rule per field; a converter several
+mappers need throughout is cheaper written in each.
 
 A method may take several sources, each written as a path or `.`, in the order of
 its parameters. The method has to take exactly that many, and each value as it is
@@ -318,6 +326,9 @@ keeps the method from being called: the target is then empty, following the rule
 under [Null and undefined](#null-and-undefined), so `referenceRate` above is left
 out when the row has no `referenceRate` or `referenceRateDate`. A target that has to
 have a value is an error, as with any empty source; a `@default` fills it instead.
+
+A method that takes nothing is written `method()`: `@map version = apiVersion()`
+fills the target with what the method returns, whatever the source holds.
 
 ## Nested objects
 
