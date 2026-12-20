@@ -5,12 +5,15 @@ mapper, start with the [README](../README.md).
 
 - [The mapper](#the-mapper)
 - [Rules](#rules)
+- [Source paths and flattening](#source-paths-and-flattening)
+- [Constants and defaults](#constants-and-defaults)
 - [Finding a method by its types](#finding-a-method-by-its-types)
 - [Converters and mapping methods](#converters-and-mapping-methods)
 - [Nested objects](#nested-objects)
 - [Lists and arrays](#lists-and-arrays)
 - [Null and undefined](#null-and-undefined)
 - [Class instances](#class-instances)
+- [Value mappings](#value-mappings)
 - [Planned](#planned)
 
 ## The mapper
@@ -36,18 +39,21 @@ Rules are JSDoc tags on the mapping method. Each `@map` line reads as "target ge
 source": the target field on the left, where the value comes from on the right. Most
 fields need none: see [Finding a method by its types](#finding-a-method-by-its-types).
 
-| Rule                                  | Behavior                                                                   |
-| ------------------------------------- | -------------------------------------------------------------------------- |
-| Same field name                       | Copy compatible scalar values, or call the one method whose types fit.     |
-| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                   |
-| Array of scalars                      | Copy into a new array automatically.                                       |
-| `@map target = source`                | Rename a source field. The value is then copied or converted the same way. |
-| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method on this mapper.  |
-| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.           |
-| `@map target = method(.)`             | Map the field from the whole source.                                       |
-| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                |
-| `@ignore target`                      | Leave an optional target out on purpose.                                   |
-| Source-only field                     | Exclude it from the result.                                                |
+| Rule                                  | Behavior                                                                      |
+| ------------------------------------- | ----------------------------------------------------------------------------- |
+| Same field name                       | Copy compatible scalar values, or call the one method whose types fit.        |
+| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                      |
+| Array of scalars                      | Copy into a new array automatically.                                          |
+| `@map target = source`                | Take another source field, or a path into one: `@map city = address.city`.    |
+| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method on this mapper.     |
+| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.              |
+| `@map target = method(.)`             | Map the field from the whole source.                                          |
+| `@map target = "constant"`            | Set a target to a string, number, boolean or `null`.                          |
+| `@default target = "value"`           | What an empty source value becomes, instead of what the target type says.     |
+| `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself. |
+| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                   |
+| `@ignore target`                      | Leave an optional target out on purpose.                                      |
+| Source-only field                     | Exclude it from the result.                                                   |
 
 Whitespace around `=` and inside the parentheses is free: `@map name=sensorName` and
 `@map name = sensorName` are the same rule. `.` stands for the whole value, on either
@@ -71,6 +77,78 @@ error, since the result would not have the type it claims.
 Other JSDoc tags, including documentation tags such as `@param` and `@see`, are left
 alone. A tag that looks like a misspelled rule, such as `@maps` or `@ignor`, is
 reported with the spelling MapperGen expected.
+
+## Source paths and flattening
+
+The right side of `@map` may be a path into the source, with as many segments as the
+types allow. Anything the type has is a segment: a field of a nested object, an
+array's `length`, a Prisma `_count`:
+
+```ts
+/** @mapper */
+export abstract class ExpenseMapping {
+	/**
+	 * @map orgName = organisation.name
+	 * @map ownerPhone = owner.phone
+	 * @map attachmentCount = attachments.length
+	 */
+	abstract toDto(source: ExpenseRow): ExpenseDto;
+}
+```
+
+A segment behind a value that may be `null` or `undefined` is read with `?.`, and the
+result then counts as possibly `undefined`: the target decides what appears, under
+[Null and undefined](#null-and-undefined). With `owner: UserRow | null`, an
+`ownerPhone: string | null` target gets `null` for a missing owner, an optional target
+is omitted, and a `string` target is an error. A path's value is converted like any
+other: `@map amount = toNumber(payment.amount)` names a method for it, and a method is
+found by its types when none is named.
+
+`@map . = user` flattens: every target field without a rule of its own is looked up on
+`user` first, then on the source itself. A field found in both places is an error,
+resolved by naming one: `@map id = user.id`. Several sources may be flattened; a field
+found on two of them is an error the same way. When the flattened source may be
+`null` or `undefined`, each field read from it follows the path rules above.
+
+## Constants and defaults
+
+A literal on the right side of `@map` sets the target to that value, without a
+source: a string in single or double quotes, a number, `true`, `false` or `null`. The
+literal has to be assignable to the target type.
+
+```ts
+/** @mapper */
+export abstract class ExpenseMapping {
+	/**
+	 * @map kind = "expense"
+	 * @map version = 2
+	 */
+	abstract toDto(source: ExpenseRow): ExpenseDto;
+}
+```
+
+`@default target = "value"` keeps the source but says what an empty value becomes,
+instead of what the target type would say. It applies wherever MapperGen would bridge
+`null`, `undefined` or an absent field, around a copy or a method alike, and it is an
+error on a field whose source is never empty:
+
+```ts
+/** @mapper */
+export abstract class SensorMapping {
+	/**
+	 * @default color = "000000"
+	 * @default reading = 0
+	 */
+	abstract toDto(source: { color: string | null; reading: Decimal | null }): SensorDto;
+
+	protected toNumber(value: Decimal): number {
+		return value.toNumber();
+	}
+}
+```
+
+`color` is `"000000"` for a `null` row value; `reading` goes through `toNumber` when
+present and is `0` otherwise.
 
 ## Finding a method by its types
 
@@ -335,6 +413,40 @@ The `!` in `id!: string` declares that the field will be assigned after
 construction; MapperGen performs that assignment. Artificial default values are not
 required.
 
+## Value mappings
+
+A mapping method whose source and target are both unions of string or number literals
+maps values rather than fields, the way a database status becomes an API status. A
+value with the same name on both sides maps itself; the rest are named with `@map`,
+reading as "target gets source" like every other rule:
+
+```ts
+type RowStatus = 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
+type DtoStatus = 'Active' | 'Done' | 'Cancelled';
+
+/** @mapper */
+export abstract class ExpenseMapping {
+	abstract toDto(source: ExpenseRow): ExpenseDto;
+
+	/**
+	 * @map Active = ACTIVE
+	 * @map Done = COMPLETED
+	 * @map Cancelled = CANCELLED
+	 */
+	abstract toStatus(source: RowStatus): DtoStatus;
+}
+```
+
+Every source value has to end up somewhere; a source value with no same-named target
+value and no rule fails the build, listing the values left. Target values may go
+unused. A value that is not an identifier is written as a string: `@map "in progress"
+= 2`. A field whose types match the method's, such as `status: RowStatus` to
+`status: DtoStatus`, finds the method like any other, and a nullable field is bridged
+around it.
+
+Prisma enums are literal unions and work as they are. TypeScript's own `enum`
+declarations are not supported in value mappings yet; use a converter for those.
+
 ## Planned
 
 The grammar below is decided but not implemented. It is listed so that today's
@@ -346,6 +458,5 @@ rules are written in a way that stays valid.
 - **Inverse mapping.** `@inverse toDto` on a mapping method derives its rules from
   the named method with the sides swapped. The tag is reserved and reported as not
   supported yet.
-- **Nested paths.** `@map city = address.city` reads through a nested source object,
-  and `@map address.city = city` fills a nested target. Both are reported as not
-  supported yet.
+- **Nested target paths.** `@map address.city = city` fills a nested target. It is
+  reported as not supported yet; source paths such as `address.city` already work.

@@ -1457,7 +1457,7 @@ export abstract class Mapper {
   abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
-		expected: /'\.' names the whole result; on an object mapping method, name a target field/,
+		expected: /'\.' as the target takes a source path to flatten, as @map \. = user/,
 	},
 ]) {
 	test(name, (t) => {
@@ -2608,15 +2608,6 @@ export abstract class Mapper {
 		expected: /@inverse is reserved for inverse mappings and not supported yet/,
 	},
 	{
-		name: 'rejects nested source paths for now',
-		mapper: `/** @mapper */
-export abstract class Mapper {
-  /** @map name = owner.name */
-  abstract toDto(source: { owner: { name: string } }): { name: string };
-}`,
-		expected: /Nested source paths such as 'owner\.name' are not supported yet/,
-	},
-	{
 		name: 'rejects nested target paths for now',
 		mapper: `/** @mapper */
 export abstract class Mapper {
@@ -3036,3 +3027,292 @@ export abstract class Mapper {
 	);
 	assert.deepEqual(mapper.toTrack({ history }), { history: [] });
 });
+
+// Paths and form: nested source paths, flattening, constants, defaults and value mappings.
+test('a nested source path reads through the source, bridging empty values along the way', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { organisation: { name: string }; owner: { phone: string | null } | null; boxes: string[]; _count: { teams: number } }
+interface Dto { orgName: string; ownerPhone: string | null; boxCount: number; teams: number }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map orgName = organisation.name
+   * @map ownerPhone = owner.phone
+   * @map boxCount = boxes.length
+   * @map teams = _count.teams
+   */
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+
+	// Act
+	const code = generate(ts, f.project).get(f.source) ?? '';
+	const mapper = await execute(f);
+
+	// Assert
+	assert.match(code, /source\["owner"\]\?\.\["phone"\] \?\? null/);
+	assert.match(code, /source\["organisation"\]\["name"\]/);
+	const row = {
+		organisation: { name: 'Acme' },
+		owner: null,
+		boxes: ['a', 'b'],
+		_count: { teams: 3 },
+	};
+	assert.deepEqual(mapper.toDto(row), { orgName: 'Acme', ownerPhone: null, boxCount: 2, teams: 3 });
+	assert.equal(mapper.toDto({ ...row, owner: { phone: '123' } }).ownerPhone, '123');
+});
+
+test('@map . = path fills target fields from that source first', async (t) => {
+	// Arrange: `name` lives on the user, `id` on the row; the user may be missing.
+	const f = fixture(
+		t,
+		`interface Row { id: string; user: { name: string; email: string } | null }
+interface Dto { id: string; name?: string; email: string | undefined }
+/** @mapper */
+export abstract class Mapper {
+  /** @map . = user */
+  abstract toDto(source: Row): Dto;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ id: '1', user: { name: 'Ada', email: 'a@x' } }), {
+		id: '1',
+		name: 'Ada',
+		email: 'a@x',
+	});
+	assert.deepEqual(mapper.toDto({ id: '1', user: null }), { id: '1', email: undefined });
+});
+
+test('constants fill a target from a literal', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Dto { id: string; kind: 'expense'; version: number; active: boolean; note: string | null }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map kind = 'expense'
+   * @map version = 2
+   * @map active = true
+   * @map note = null
+   */
+  abstract toDto(source: { id: string }): Dto;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ id: '1' }), {
+		id: '1',
+		kind: 'expense',
+		version: 2,
+		active: true,
+		note: null,
+	});
+});
+
+test('@default replaces an empty source value, copied or converted', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${DECIMAL}
+interface Row { color: string | null; amount: Decimal | null; label?: string }
+interface Dto { color: string; amount: number; label?: string }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @default color = "000000"
+   * @default amount = 0
+   * @default label = "none"
+   */
+  abstract toDto(source: Row): Dto;
+  protected toNumber(value: Decimal): number { return Number(value.text); }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ color: null, amount: null }), {
+		color: '000000',
+		amount: 0,
+		label: 'none',
+	});
+	assert.deepEqual(mapper.toDto({ color: 'ff0000', amount: { text: '2' }, label: 'x' }), {
+		color: 'ff0000',
+		amount: 2,
+		label: 'x',
+	});
+});
+
+test('a method between two literal unions maps values: same names automatically, the rest by rule', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`type RowStatus = 'ACTIVE' | 'COMPLETED' | 'CANCELLED';
+type DtoStatus = 'Active' | 'Done' | 'Cancelled' | 'Unused';
+type Level = 1 | 2;
+type LevelName = 'low' | 'high' | 'in between';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: { status: RowStatus; level: Level }): { status: DtoStatus; level: LevelName };
+
+  /**
+   * @map Active = ACTIVE
+   * @map Done = COMPLETED
+   * @map Cancelled = CANCELLED
+   */
+  abstract toStatus(source: RowStatus): DtoStatus;
+
+  /**
+   * @map low = 1
+   * @map "in between" = 2
+   */
+  abstract toLevel(source: Level): LevelName;
+
+  abstract widen(source: 'a' | 'b'): 'a' | 'b' | 'c';
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ status: 'COMPLETED', level: 2 }), {
+		status: 'Done',
+		level: 'in between',
+	});
+	assert.equal(mapper.toStatus('CANCELLED'), 'Cancelled');
+	assert.equal(mapper.widen('b'), 'b');
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'rejects a nested source path with a missing segment',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map phone = owner.nam */
+  abstract toDto(source: { owner: { name: string } }): { phone: string };
+}`,
+		expected: /Source path 'owner\.nam' is missing: \{ name: string; \} has no field 'nam'/,
+	},
+	{
+		name: 'rejects a nested path through an empty value when the target has no room',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map phone = owner.phone */
+  abstract toDto(source: { owner: { phone: string } | null }): { phone: string };
+}`,
+		expected:
+			/Field 'phone': string \| undefined is not assignable to string; make the target optional/,
+	},
+	{
+		name: 'rejects a field found both on the source and on a flattened source',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map . = user */
+  abstract toDto(source: { id: string; user: { id: string; name: string } }): { id: string; name: string };
+}`,
+		expected:
+			/Field 'id' is found in several places: 'id', 'user\.id'\. Name one with @map id = user\.id/,
+	},
+	{
+		name: 'rejects flattening from a method or a literal',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map . = "x" */
+  abstract toDto(source: { id: string }): { id: string };
+}`,
+		expected: /'\.' as the target takes a source path to flatten/,
+	},
+	{
+		name: 'rejects a constant of the wrong type',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map count = "many" */
+  abstract toDto(source: { id: string }): { id: string; count: number };
+}`,
+		expected: /Field 'count': "many" is not assignable to number/,
+	},
+	{
+		name: 'rejects a default of the wrong type',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @default count = "many" */
+  abstract toDto(source: { count: number | null }): { count: number };
+}`,
+		expected: /Field 'count': default "many" is not assignable to number/,
+	},
+	{
+		name: 'rejects a default that can never apply',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @default count = 0 */
+  abstract toDto(source: { count: number }): { count: number };
+}`,
+		expected: /@default for 'count' is never used: field 'count' \(number\) is always present/,
+	},
+	{
+		name: 'rejects a malformed default',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @default count */
+  abstract toDto(source: { count: number | null }): { count: number };
+}`,
+		expected: /Expected @default target = "value"/,
+	},
+	{
+		name: 'rejects a source value without a target value',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map Done = COMPLETED */
+  abstract toStatus(source: 'ACTIVE' | 'COMPLETED' | 'CANCELLED'): 'Active' | 'Done';
+}`,
+		expected:
+			/Method 'toStatus': source values "ACTIVE", "CANCELLED" have no target value of the same name/,
+	},
+	{
+		name: 'rejects a value rule naming a value that does not exist',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map Finished = COMPLETED */
+  abstract toStatus(source: 'COMPLETED'): 'Done';
+}`,
+		expected: /"Finished" is not a value of "Done"/,
+	},
+	{
+		name: 'rejects TypeScript enums in a value mapping',
+		mapper: `enum Status { Active = 'ACTIVE' }
+/** @mapper */
+export abstract class Mapper {
+  abstract toStatus(source: Status): 'ACTIVE';
+}`,
+		expected: /TypeScript enums are not supported in value mappings yet/,
+	},
+	{
+		name: 'rejects a value as the target of an object mapping',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map "x" = id */
+  abstract toDto(source: { id: string }): { id: string };
+}`,
+		expected: /"x" is a value, not a field/,
+	},
+]) {
+	test(name, (t) => {
+		// Arrange
+		const f = fixture(t, mapper);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}

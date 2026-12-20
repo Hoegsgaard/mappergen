@@ -37,7 +37,7 @@ export function createCopyPlanner(checker: TypeScript.TypeChecker, types: TypeTo
 			return undefined;
 		if (checker.isTypeAssignableTo(from, to)) return value;
 		const empty = types.emptyElement(to);
-		return empty ? { kind: 'coalesce', argument: value, empty } : undefined;
+		return empty ? { kind: 'coalesce', argument: value, fallback: empty } : undefined;
 	}
 
 	function copyArray(

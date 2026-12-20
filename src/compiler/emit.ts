@@ -21,7 +21,7 @@ export function printExpr(expr: Expr): string {
 		case 'source':
 			return 'source';
 		case 'access':
-			return `source[${JSON.stringify(expr.field)}]`;
+			return `${expr.from ? printExpr(expr.from) : 'source'}${expr.optional ? '?.' : ''}[${JSON.stringify(expr.field)}]`;
 		case 'item':
 			return expr.name;
 		case 'literal':
@@ -33,7 +33,7 @@ export function printExpr(expr: Expr): string {
 		case 'map':
 			return `${printExpr(expr.argument)}.map((${expr.item}) => ${printExpr(expr.body)})`;
 		case 'coalesce':
-			return `${printExpr(expr.argument)} ?? ${expr.empty}`;
+			return `${printExpr(expr.argument)} ?? ${expr.fallback}`;
 		case 'ifPresent':
 			return `${printExpr(expr.test)} != null ? ${printExpr(expr.then)} : ${printExpr(expr.otherwise)}`;
 		case 'ifAbsent':
@@ -54,6 +54,10 @@ export function printGuard(guard: Guard): string {
 
 function printBody(method: MethodPlan): string {
 	if (method.kind === 'list') return `    return ${printExpr(method.expression)};`;
+	if (method.kind === 'values') {
+		const entries = method.entries.map(([from, to]) => `${from}: ${to}`).join(', ');
+		return `    return ({ ${entries} } as const)[source];`;
+	}
 
 	if (method.construct) {
 		const assignments = method.fields.map(({ target, expression, guard }) => {

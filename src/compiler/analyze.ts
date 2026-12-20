@@ -7,7 +7,6 @@ import { createCopyPlanner } from './copy.js';
 import type { Diagnostics } from './diagnostics.js';
 import { createImportRegistry } from './imports.js';
 import type {
-	Empty,
 	Expr,
 	FieldPlan,
 	FilePlan,
@@ -15,13 +14,15 @@ import type {
 	MapperPlan,
 	MethodPlan,
 	MethodRef,
+	Operand,
+	Path,
 	Rule,
 } from './model.js';
 import { hasModifier, isMapper, jsDocTags, suggest, tagText } from './syntax.js';
 import { createTargetAnalysis } from './targets.js';
 import { createTypeTools } from './types.js';
 
-const RULE_TAGS = ['map', 'ignore'] as const;
+const RULE_TAGS = ['map', 'default', 'ignore'] as const;
 const REMOVED_TAGS = new Map<string, string>([
 	['convert', '@convert was replaced by @map: write @map target = converter(source).'],
 	[
@@ -38,6 +39,28 @@ interface ObjectScope {
 	sourceType: TypeScript.Type;
 	sourceProperties: ReadonlyMap<string, TypeScript.Symbol>;
 	isClass: boolean;
+	/** Sources named by `@map . = path`, whose fields fill same-named targets before the source's own. */
+	flattened: Flattened[];
+	ignored: Set<string>;
+}
+
+interface Flattened {
+	path: Path;
+	type: TypeScript.Type;
+}
+
+/** The rules one target field carries. */
+interface FieldRules {
+	map?: Extract<Rule, { kind: 'map' }>;
+	default?: string;
+}
+
+/** A source path read from the method's parameter, with empty values bridged along the way. */
+interface Resolved {
+	access: Expr;
+	readType: TypeScript.Type;
+	/** The last segment's property, when the path has one. */
+	symbol?: TypeScript.Symbol;
 }
 
 /** Resolve every @mapper class in the project into a plan, reporting all errors found. */
@@ -68,7 +91,7 @@ export function analyze(
 		const rules: [Rule, TypeScript.JSDocTag][] = [];
 		for (const tag of jsDocTags(ts, method)) {
 			const name = tag.tagName.text;
-			if (name === 'map' || name === 'ignore') {
+			if (name === 'map' || name === 'default' || name === 'ignore') {
 				try {
 					rules.push([parseRule(name, tagText(tag)), tag]);
 				} catch (error) {
@@ -86,29 +109,108 @@ export function analyze(
 		return rules;
 	}
 
+	/** Follow a path through the source type; a segment behind an empty value reads as undefined. */
+	function resolvePath(scope: ObjectScope, path: Path, node: TypeScript.Node): Resolved {
+		let current = scope.sourceType;
+		let access: Expr = { kind: 'source' };
+		let symbol: TypeScript.Symbol | undefined;
+		path.forEach((segment, index) => {
+			const bare = checker.getNonNullableType(current);
+			const property = checker.getPropertyOfType(bare, segment);
+			if (!property)
+				fail(
+					node,
+					`Source path '${path.slice(0, index + 1).join('.')}' is missing: ${describe(bare)} has no field '${segment}'.`,
+				);
+			let type = types.getSymbolType(property);
+			// Reading an optional property, or through an empty value, yields `T | undefined`.
+			const chained = index > 0 && types.isEmpty(current);
+			if (property.flags & ts.SymbolFlags.Optional || chained)
+				type = checker.getNullableType(type, ts.TypeFlags.Undefined);
+			access =
+				index === 0
+					? { kind: 'access', field: segment }
+					: { kind: 'access', field: segment, from: access, optional: chained };
+			current = type;
+			symbol = property;
+		});
+		const resolved: Resolved = { access, readType: current };
+		if (symbol) resolved.symbol = symbol;
+		return resolved;
+	}
+
 	function collectRules(
-		method: TypeScript.MethodDeclaration,
+		scope: ObjectScope,
 		properties: readonly TypeScript.Symbol[],
-	): Map<string, Rule> {
-		const rules = new Map<string, Rule>();
-		for (const [rule, tag] of rulesOf(method)) {
-			const [name, ...rest] = rule.target;
-			if (name === undefined)
-				fail(tag, "'.' names the whole result; on an object mapping method, name a target field.");
+	): Map<string, FieldRules> {
+		const fields = new Map<string, FieldRules>();
+		const known = (name: string): boolean => properties.some((p) => p.name === name);
+		const entry = (name: string): FieldRules => {
+			let rules = fields.get(name);
+			if (!rules) {
+				rules = {};
+				fields.set(name, rules);
+			}
+			return rules;
+		};
+
+		for (const [rule, tag] of rulesOf(scope.method)) {
+			if (rule.kind === 'ignore' || rule.kind === 'default') {
+				const [name] = rule.target;
+				if (name === undefined || !known(name)) fail(tag, `Unknown target field '${name}'.`);
+				if (rule.kind === 'ignore') {
+					if (scope.ignored.has(name)) fail(tag, `Duplicate @ignore for '${name}'.`);
+					scope.ignored.add(name);
+				} else {
+					const rules = entry(name);
+					if (rules.default !== undefined) fail(tag, `Duplicate @default for '${name}'.`);
+					rules.default = rule.value;
+				}
+				continue;
+			}
+
+			if (rule.target.kind === 'literal')
+				fail(
+					tag,
+					`${rule.target.text} is a value, not a field; value rules belong on a method between two literal unions.`,
+				);
+			const [name, ...rest] = rule.target.path;
+			if (name === undefined) {
+				// `@map . = user`: target fields are filled from `user` before the source itself.
+				if (rule.via || rule.source.kind !== 'path' || !rule.source.path.length)
+					fail(tag, "'.' as the target takes a source path to flatten, as @map . = user.");
+				const { readType } = resolvePath(scope, rule.source.path, tag);
+				scope.flattened.push({ path: rule.source.path, type: readType });
+				continue;
+			}
 			if (rest.length)
-				fail(tag, `Nested target paths such as '${rule.target.join('.')}' are not supported yet.`);
-			if (!properties.some((p) => p.name === name)) fail(tag, `Unknown target field '${name}'.`);
-			if (rules.has(name)) fail(tag, `Duplicate rule for '${name}'.`);
-			rules.set(name, rule);
+				fail(
+					tag,
+					`Nested target paths such as '${rule.target.path.join('.')}' are not supported yet.`,
+				);
+			if (!known(name)) fail(tag, `Unknown target field '${name}'.`);
+			const rules = entry(name);
+			if (rules.map) fail(tag, `Duplicate rule for '${name}'.`);
+			rules.map = rule;
 		}
-		return rules;
+
+		for (const name of scope.ignored)
+			if (fields.has(name)) fail(scope.method, `Field '${name}' is both mapped and ignored.`);
+		return fields;
 	}
 
 	/** The one rule a list mapping method may carry: `@map . = mappingMethod(.)`. */
 	function elementRule(method: TypeScript.MethodDeclaration): MethodRef | undefined {
 		let found: MethodRef | undefined;
 		for (const [rule, tag] of rulesOf(method)) {
-			if (rule.kind !== 'map' || rule.target.length || rule.source.length || !rule.via)
+			if (
+				rule.kind !== 'map' ||
+				rule.target.kind !== 'path' ||
+				rule.target.path.length ||
+				rule.source.kind !== 'path' ||
+				rule.source.path.length ||
+				!rule.via
+			)
 				fail(
 					tag,
 					'A list mapping method maps elements, not fields: write @map . = mappingMethod(.).',
@@ -117,6 +219,96 @@ export function analyze(
 			found = rule.via;
 		}
 		return found;
+	}
+
+	/** The TypeScript type of a literal written in a rule. */
+	function literalTypeOf(text: string): TypeScript.Type {
+		if (text.startsWith('"')) return checker.getStringLiteralType(JSON.parse(text) as string);
+		if (text === 'true') return checker.getTrueType();
+		if (text === 'false') return checker.getFalseType();
+		if (text === 'null') return checker.getNullType();
+		return checker.getNumberLiteralType(Number(text));
+	}
+
+	/** A union of string or number literals, as a Prisma enum or a status type is declared. */
+	function isValueSet(type: TypeScript.Type): boolean {
+		const members = type.isUnion() ? type.types : [type];
+		return members.every(
+			(member) =>
+				member.flags & (ts.TypeFlags.StringLiteral | ts.TypeFlags.NumberLiteral) &&
+				!(member.flags & ts.TypeFlags.EnumLiteral),
+		);
+	}
+
+	function isEnum(type: TypeScript.Type): boolean {
+		return (type.isUnion() ? type.types : [type]).some(
+			(member) => member.flags & ts.TypeFlags.EnumLiteral,
+		);
+	}
+
+	/** Each literal of a value set, keyed by its value, as JavaScript source. */
+	function valuesOf(type: TypeScript.Type): Map<string | number, string> {
+		const values = new Map<string | number, string>();
+		for (const member of type.isUnion() ? type.types : [type]) {
+			if (member.isStringLiteral()) values.set(member.value, JSON.stringify(member.value));
+			else if (member.isNumberLiteral()) values.set(member.value, String(member.value));
+		}
+		return values;
+	}
+
+	/** A value named in a rule: `Done`, `"in progress"` or `2`. */
+	function valueOf(operand: Operand, tag: TypeScript.JSDocTag): string | number {
+		if (operand.kind === 'path') {
+			const [name, ...rest] = operand.path;
+			if (name === undefined || rest.length)
+				fail(tag, 'A value rule names one value on each side: @map targetValue = sourceValue.');
+			return name;
+		}
+		if (operand.text.startsWith('"')) return JSON.parse(operand.text) as string;
+		const number = Number(operand.text);
+		if (Number.isNaN(number)) fail(tag, `${operand.text} is not a string or number value.`);
+		return number;
+	}
+
+	/** Map every source value to a target value: the same value, or the one a rule names. */
+	function planValues(
+		method: TypeScript.MethodDeclaration,
+		source: TypeScript.Type,
+		target: TypeScript.Type,
+	): [string, string][] {
+		const sourceValues = valuesOf(source);
+		const targetValues = valuesOf(target);
+		const explicit = new Map<string | number, string>();
+		for (const [rule, tag] of rulesOf(method)) {
+			if (rule.kind !== 'map' || rule.via)
+				fail(
+					tag,
+					'A value mapping method maps values, not fields: write @map targetValue = sourceValue.',
+				);
+			const to = valueOf(rule.target, tag);
+			const from = valueOf(rule.source, tag);
+			const text = targetValues.get(to);
+			if (text === undefined)
+				fail(tag, `${JSON.stringify(to)} is not a value of ${describe(target)}.`);
+			if (!sourceValues.has(from))
+				fail(tag, `${JSON.stringify(from)} is not a value of ${describe(source)}.`);
+			if (explicit.has(from)) fail(tag, `Duplicate rule for source value ${JSON.stringify(from)}.`);
+			explicit.set(from, text);
+		}
+
+		const entries: [string, string][] = [];
+		const unmapped: string[] = [];
+		for (const [value, text] of sourceValues) {
+			const to = explicit.get(value) ?? targetValues.get(value);
+			if (to === undefined) unmapped.push(text);
+			else entries.push([text, to]);
+		}
+		if (unmapped.length)
+			fail(
+				method,
+				`Method '${method.name.getText()}': source ${unmapped.length === 1 ? 'value' : 'values'} ${unmapped.join(', ')} ${unmapped.length === 1 ? 'has' : 'have'} no target value of the same name. Add @map targetValue = sourceValue for each.`,
+			);
+		return entries;
 	}
 
 	/** Where a value is converted: a field of an object mapping, or the whole list of a list mapping. */
@@ -138,12 +330,15 @@ export function analyze(
 		readType: TypeScript.Type;
 		targetType: TypeScript.Type;
 		targetOptional: boolean;
+		/** From `@default`: what an empty source value becomes, instead of what the target type says. */
+		defaultValue?: string;
 	}
 
 	interface Outcome {
 		expression: Expr;
 		/** When set, the value is emitted conditionally rather than assigned. */
 		guard?: Guard;
+		usedDefault?: boolean;
 	}
 
 	/** How a method takes the value: whole or per element, as declared or with empty values kept away from it. */
@@ -161,10 +356,13 @@ export function analyze(
 		site: Site,
 		outcome: Outcome,
 		present: Guard,
-		build: (empty: Empty) => Expr,
+		build: (fallback: string) => Expr,
 		reason: string,
 	): void {
-		if (site.targetOptional) outcome.guard = present;
+		if (site.defaultValue !== undefined) {
+			outcome.expression = build(site.defaultValue);
+			outcome.usedDefault = true;
+		} else if (site.targetOptional) outcome.guard = present;
 		else if (types.hasFlag(site.targetType, ts.TypeFlags.Undefined))
 			outcome.expression = build('undefined');
 		else if (types.hasFlag(site.targetType, ts.TypeFlags.Null)) outcome.expression = build('null');
@@ -177,11 +375,11 @@ export function analyze(
 
 	const whenPresent =
 		(site: Site, call: Expr) =>
-		(empty: Empty): Expr => ({
+		(fallback: string): Expr => ({
 			kind: 'ifPresent',
 			test: site.access,
 			then: call,
-			otherwise: { kind: 'literal', text: empty },
+			otherwise: { kind: 'literal', text: fallback },
 		});
 
 	/** `any` and `unknown` say nothing about the value, so only a parameter declared for that takes them. */
@@ -407,13 +605,35 @@ export function analyze(
 		);
 	}
 
+	/** Where a target field's value comes from: its own rule, a flattened source, or the same-named source field. */
+	function locateSource(
+		property: TypeScript.Symbol,
+		rules: FieldRules | undefined,
+		scope: ObjectScope,
+	): Path {
+		if (rules?.map?.source.kind === 'path') return rules.map.source.path;
+		const name = property.name;
+		const candidates: Path[] = [];
+		if (scope.sourceProperties.has(name)) candidates.push([name]);
+		for (const { path, type } of scope.flattened)
+			if (checker.getPropertyOfType(checker.getNonNullableType(type), name))
+				candidates.push([...path, name]);
+		const [first, second] = candidates;
+		if (second)
+			fail(
+				scope.method,
+				`Field '${name}' is found in several places: ${candidates.map((path) => `'${path.join('.')}'`).join(', ')}. Name one with @map ${name} = ${second.join('.')}.`,
+			);
+		return first ?? [name];
+	}
+
 	function planField(
 		property: TypeScript.Symbol,
-		rule: Rule | undefined,
+		rules: FieldRules | undefined,
 		scope: ObjectScope,
 	): FieldPlan | undefined {
 		const { method } = scope;
-		if (rule?.kind === 'ignore') {
+		if (scope.ignored.has(property.name)) {
 			assertIgnorable(property, scope);
 			return undefined;
 		}
@@ -422,39 +642,51 @@ export function analyze(
 		if (types.isUnsupportedType(targetType))
 			fail(method, `Target '${property.name}' has an unsupported type.`);
 
-		const sourcePath = rule?.source ?? [property.name];
-		const [sourceName, ...rest] = sourcePath;
-		if (rest.length)
-			fail(method, `Nested source paths such as '${sourcePath.join('.')}' are not supported yet.`);
-
-		// `.` maps from the whole source, which no field access or optionality applies to.
-		const what = sourceName === undefined ? 'the source' : `field '${sourceName}'`;
-		const sourceProperty =
-			sourceName === undefined ? undefined : scope.sourceProperties.get(sourceName);
-		if (sourceName !== undefined && !sourceProperty)
+		const map = rules?.map;
+		if (map?.source.kind === 'literal') {
+			if (rules?.default !== undefined)
+				fail(method, `Field '${property.name}' is a constant and takes no @default.`);
+			if (!checker.isTypeAssignableTo(literalTypeOf(map.source.text), targetType))
+				fail(
+					method,
+					`Field '${property.name}': ${map.source.text} is not assignable to ${describe(targetType)}.`,
+				);
+			return { target: property.name, expression: { kind: 'literal', text: map.source.text } };
+		}
+		if (
+			rules?.default !== undefined &&
+			!checker.isTypeAssignableTo(literalTypeOf(rules.default), targetType)
+		)
 			fail(
 				method,
-				`Unmapped target '${property.name}': source field '${sourceName}' is missing. Add @map ${property.name} = sourceField, or @ignore ${property.name} if the target is optional.`,
+				`Field '${property.name}': default ${rules.default} is not assignable to ${describe(targetType)}.`,
 			);
 
-		const sourceType =
-			sourceProperty === undefined ? scope.sourceType : types.getSymbolType(sourceProperty);
+		const path = locateSource(property, rules, scope);
+		const [root] = path;
+		if (root !== undefined && !scope.sourceProperties.has(root))
+			fail(
+				method,
+				`Unmapped target '${property.name}': source field '${root}' is missing. Add @map ${property.name} = sourceField, or @ignore ${property.name} if the target is optional.`,
+			);
+
+		// `.` maps from the whole source, which no field access or optionality applies to.
+		const sourceName = path.length ? path.join('.') : undefined;
+		const what = sourceName === undefined ? 'the source' : `field '${sourceName}'`;
+		const { access, readType, symbol } =
+			sourceName === undefined
+				? { access: { kind: 'source' } as Expr, readType: scope.sourceType, symbol: undefined }
+				: resolvePath(scope, path, method);
+		// The declared type of a direct field, before optionality is read into it.
+		const sourceType = path.length === 1 && symbol ? types.getSymbolType(symbol) : readType;
 		// An `any` or `unknown` source can still go through a method declared to take `unknown`.
 		const opaque = types.isOpaque(sourceType);
 		if (types.isUnsupportedType(sourceType) && !opaque)
 			fail(method, `Source ${what} has an unsupported type.`);
 
-		const access: Expr =
-			sourceName === undefined ? { kind: 'source' } : { kind: 'access', field: sourceName };
-		const sourceOptional = Boolean(
-			sourceProperty && sourceProperty.flags & ts.SymbolFlags.Optional,
-		);
+		const sourceOptional =
+			path.length === 1 && Boolean(symbol && symbol.flags & ts.SymbolFlags.Optional);
 		const targetOptional = Boolean(property.flags & ts.SymbolFlags.Optional);
-		// Reading an optional property yields `T | undefined`, even under
-		// exactOptionalPropertyTypes, where the symbol type drops that member.
-		const readType = sourceOptional
-			? checker.getNullableType(sourceType, ts.TypeFlags.Undefined)
-			: sourceType;
 		const site: Site = {
 			method,
 			mapperClass: scope.mapperClass,
@@ -469,12 +701,13 @@ export function analyze(
 			targetType,
 			targetOptional,
 		};
+		if (rules?.default !== undefined) site.defaultValue = rules.default;
 		const outcome: Outcome = { expression: access };
 		const present: Guard = { kind: 'present', argument: access };
 
-		if (rule?.kind === 'map' && rule.via) {
-			const call = calls.resolve(rule.via, method, scope.mapperClass, scope.file);
-			applyExplicit(site, outcome, call, formatMethodRef(rule.via));
+		if (map?.via) {
+			const call = calls.resolve(map.via, method, scope.mapperClass, scope.file);
+			applyExplicit(site, outcome, call, formatMethodRef(map.via));
 		} else if (opaque) {
 			infer(site, outcome);
 		} else {
@@ -503,9 +736,10 @@ export function analyze(
 				const absenceOnly = sourceOptional && !types.hasFlag(sourceType, ts.TypeFlags.Undefined);
 				const targetNull = types.hasFlag(targetType, ts.TypeFlags.Null);
 				const liftNull = types.hasFlag(readType, ts.TypeFlags.Null) && !targetNull;
+				// An optional target is omitted for any empty value, with or without exactOptionalPropertyTypes.
 				const liftUndefined =
 					types.hasFlag(readType, ts.TypeFlags.Undefined) &&
-					!types.hasFlag(targetType, ts.TypeFlags.Undefined) &&
+					(targetOptional || !types.hasFlag(targetType, ts.TypeFlags.Undefined)) &&
 					!(targetOptional && absenceOnly);
 
 				if (liftNull || liftUndefined)
@@ -513,15 +747,29 @@ export function analyze(
 						site,
 						outcome,
 						{ kind: targetNull ? 'defined' : 'present', argument: access },
-						(empty) => ({ kind: 'coalesce', argument: access, empty }),
+						(fallback) => ({ kind: 'coalesce', argument: access, fallback }),
 						mismatch,
 					);
-				else if (targetOptional && sourceOptional && sourceName !== undefined)
-					outcome.guard = { kind: 'has', field: sourceName };
+				else if (targetOptional && sourceOptional && root !== undefined) {
+					if (site.defaultValue !== undefined) {
+						outcome.expression = {
+							kind: 'coalesce',
+							argument: access,
+							fallback: site.defaultValue,
+						};
+						outcome.usedDefault = true;
+					} else outcome.guard = { kind: 'has', field: root };
+				}
 			} else {
 				infer(site, outcome);
 			}
 		}
+
+		if (site.defaultValue !== undefined && !outcome.usedDefault)
+			fail(
+				method,
+				`@default for '${property.name}' is never used: ${what} (${describe(readType)}) is always present.`,
+			);
 
 		const plan: FieldPlan = { target: property.name, expression: outcome.expression };
 		if (outcome.guard) plan.guard = outcome.guard;
@@ -574,6 +822,13 @@ export function analyze(
 				expression: planList(method, source, target, mapperClass, file),
 			};
 		}
+		if (isValueSet(source) && isValueSet(target))
+			return { kind: 'values', ...range, entries: planValues(method, source, target) };
+		if ((isValueSet(source) || isEnum(source)) && (isValueSet(target) || isEnum(target)))
+			fail(
+				method,
+				'TypeScript enums are not supported in value mappings yet; declare the values as a string literal union, or use a converter.',
+			);
 
 		const sourceProperties = new Map(
 			targets.getObjectProperties(source, method, 'Source').map((p) => [p.name, p]),
@@ -589,8 +844,10 @@ export function analyze(
 			sourceType: source,
 			sourceProperties,
 			isClass: constructor !== undefined,
+			flattened: [],
+			ignored: new Set(),
 		};
-		const rules = collectRules(method, properties);
+		const rules = collectRules(scope, properties);
 		const fields: FieldPlan[] = [];
 		for (const property of properties) {
 			const field = diagnostics.collect(() => planField(property, rules.get(property.name), scope));

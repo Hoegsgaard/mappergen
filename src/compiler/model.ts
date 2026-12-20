@@ -12,22 +12,27 @@ export interface MethodRef {
 	method: string;
 }
 
-/** One parsed `@map` or `@ignore` tag. */
+/** One side of a rule: a path into a value, or a literal written as JavaScript source. */
+export type Operand = { kind: 'path'; path: Path } | { kind: 'literal'; text: string };
+
+/** One parsed `@map`, `@default` or `@ignore` tag. */
 export type Rule =
-	{ kind: 'map'; target: Path; source: Path; via?: MethodRef } | { kind: 'ignore'; target: Path };
+	| { kind: 'map'; target: Operand; source: Operand; via?: MethodRef }
+	| { kind: 'default'; target: Path; value: string }
+	| { kind: 'ignore'; target: Path };
 
 export type Empty = 'null' | 'undefined';
 
 /** A generated value, independent of how it is printed. */
 export type Expr =
 	| { kind: 'source' }
-	| { kind: 'access'; field: string }
+	| { kind: 'access'; field: string; from?: Expr; optional?: boolean }
 	| { kind: 'item'; name: string }
-	| { kind: 'literal'; text: Empty }
+	| { kind: 'literal'; text: string }
 	| { kind: 'call'; callee: string; argument: Expr }
 	| { kind: 'spread'; argument: Expr }
 	| { kind: 'map'; argument: Expr; item: string; body: Expr }
-	| { kind: 'coalesce'; argument: Expr; empty: Empty }
+	| { kind: 'coalesce'; argument: Expr; fallback: string }
 	| { kind: 'ifPresent'; test: Expr; then: Expr; otherwise: Expr }
 	| { kind: 'ifAbsent'; test: Expr; then: Expr; otherwise: Expr };
 
@@ -51,7 +56,8 @@ interface MethodRange {
 
 export type MethodPlan =
 	| (MethodRange & { kind: 'object'; construct?: string; fields: FieldPlan[] })
-	| (MethodRange & { kind: 'list'; expression: Expr });
+	| (MethodRange & { kind: 'list'; expression: Expr })
+	| (MethodRange & { kind: 'values'; entries: [source: string, target: string][] });
 
 export interface MapperPlan {
 	name: string;

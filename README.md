@@ -137,18 +137,22 @@ Most fields need no rule. A field with the same name is copied, or, when the typ
 differ, mapped by the one method on the mapper whose types fit. A rule is one `@map`
 line on the mapping method, read as "target gets source":
 
-| Rule                                  | Behavior                                                                   |
-| ------------------------------------- | -------------------------------------------------------------------------- |
-| Same field name, same type            | Copy the value. Arrays of scalars are copied into a new array.             |
-| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                   |
-| Same field name, different type       | Call the one method whose parameter and result fit, on this or any mapper. |
-| `@map target = source`                | Rename a source field. The types are matched the same way.                 |
-| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method.                 |
-| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.           |
-| `@map target = method(.)`             | Map the field from the whole source.                                       |
-| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                |
-| `@ignore target`                      | Leave an optional target out on purpose.                                   |
-| Source-only field                     | Exclude it from the result.                                                |
+| Rule                                  | Behavior                                                                      |
+| ------------------------------------- | ----------------------------------------------------------------------------- |
+| Same field name, same type            | Copy the value. Arrays of scalars are copied into a new array.                |
+| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                      |
+| Same field name, different type       | Call the one method whose parameter and result fit, on this or any mapper.    |
+| `@map target = source`                | Take another source field, or a path into one: `@map city = address.city`.    |
+| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method.                    |
+| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.              |
+| `@map target = method(.)`             | Map the field from the whole source.                                          |
+| `@map target = "constant"`            | Set a target to a string, number, boolean or `null`.                          |
+| `@default target = "value"`           | What an empty source value becomes, instead of what the target type says.     |
+| `@map . = source`                     | Flatten: fill target fields from this nested source before the source itself. |
+| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                   |
+| `@ignore target`                      | Leave an optional target out on purpose.                                      |
+| `@map Done = COMPLETED`               | On a method between two literal unions: map one value to another.             |
+| Source-only field                     | Exclude it from the result.                                                   |
 
 A method is matched by its types: an abstract method is a **mapping method**, whose
 body is generated and checked field by field; a concrete method is a **converter**,
@@ -199,7 +203,7 @@ Some of these are deliberate design choices:
 
 Others are simply not supported yet, and may change:
 
-- Nested paths such as `@map city = address.city`.
+- Nested target paths such as `@map address.city = city`.
 - `Set` and `Map`.
 - Tuples such as `[string, number]`, as fields or as the whole source or target.
 - TypeScript project references.
