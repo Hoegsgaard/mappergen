@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: ${{ matrix.os }} / Node ${{ matrix.node }}
+    name: ${{ matrix.os }} / Node ${{ matrix.node }} / TypeScript ${{ matrix.typescript }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
@@ -16,11 +16,17 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         node: ['22.12.0', '22', '24.0.0', '24', '26.0.0', '26']
+        typescript: ['locked']
         include:
           - os: windows-latest
             node: '24'
+            typescript: locked
           - os: macos-latest
             node: '24'
+            typescript: locked
+          - os: ubuntu-latest
+            node: '24'
+            typescript: latest
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -33,5 +39,8 @@ jobs:
           cache: npm
       - name: Install dependencies
         run: npm ci
+      - name: Use the latest TypeScript 6
+        if: matrix.typescript == 'latest'
+        run: npm install --no-save @typescript/typescript6@6
       - name: Verify package
         run: npm run verify

@@ -3316,3 +3316,74 @@ export abstract class Mapper {
 		assert.throws(() => generate(ts, f.project), expected);
 	});
 }
+
+// CommonJS projects: the generated imports have to resolve and run under require().
+for (const { name, compilerOptions } of [
+	{
+		name: 'module node16 in a CommonJS package',
+		compilerOptions: { module: 'Node16', moduleResolution: 'Node16' },
+	},
+	{
+		name: 'module commonjs with node10 resolution',
+		compilerOptions: { module: 'CommonJS', moduleResolution: 'Node10', ignoreDeprecations: '6.0' },
+	},
+]) {
+	test(`calls across mappers from CommonJS output: ${name}`, async (t) => {
+		// Arrange
+		const f = mappers(
+			t,
+			{
+				'User.ts': USER_MAPPER,
+				'Mapper.ts': `import { getMapper } from 'mappergen';
+import type { UserModel, UserPublicModel } from './User.js';
+/** @mapper */
+export abstract class SensorMapping {
+  abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
+}
+export const sensors = getMapper(SensorMapping);`,
+			},
+			compilerOptions,
+			['*.ts'],
+			{ type: 'commonjs' },
+		);
+
+		// Act
+		const module = await executeFile(f, 'Mapper.js');
+		const result = module.sensors.toDto({
+			owner: { id: 'u1', firstName: 'Ada', secret: 'hidden' },
+		});
+
+		// Assert
+		assert.deepEqual({ ...result.owner }, { id: 'u1', firstName: 'Ada' });
+		assert.match(readFileSync(join(f.dir, 'dist', 'Mapper.js'), 'utf8'), /require\("mappergen"\)/);
+	});
+}
+
+test('maps from a mapped type whose properties have no declarations of their own', async (t) => {
+	// Arrange: the shape Prisma payload types take, built from keys rather than written out.
+	const f = fixture(
+		t,
+		`type Keys = 'id' | 'name';
+type Row = { [K in Keys]: string } & { roles: { [K in 'role' | 'orgId']: string }[] };
+interface RoleDto { role: string; orgId: string }
+interface Dto { id: string; name: string; roles: RoleDto[] }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row): Dto;
+  abstract toRole(source: Row['roles'][number]): RoleDto;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(
+		mapper.toDto({ id: '1', name: 'Ada', roles: [{ role: 'ADMIN', orgId: 'o1' }] }),
+		{
+			id: '1',
+			name: 'Ada',
+			roles: [{ role: 'ADMIN', orgId: 'o1' }],
+		},
+	);
+});

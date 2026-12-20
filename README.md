@@ -47,8 +47,9 @@ right: `Number(value)` can still return `NaN`.
 
 ## Quick start
 
-Requires Node.js `^22.12.0 || ^24.0.0 || ^26.0.0`, Vite 8.x (8.2.1 or later), and
-TypeScript with `strict` enabled.
+Requires Node.js `^22.12.0 || ^24.0.0 || ^26.0.0` and TypeScript with `strictNullChecks`
+enabled. The build can be Vite, Vitest, esbuild, Rollup, webpack, Rspack or plain `tsc`;
+development can run on tsx, ts-node-dev or Node's own TypeScript support.
 
 ### 1. Install
 
@@ -73,6 +74,12 @@ MapperGen reads your `tsconfig.json` and finds the files that declare a `@mapper
 Only those files and what they import are analyzed. If your root `tsconfig.json`
 only references other configs, as several Vite templates do, point the plugin at the
 one that includes your source: `mapperGen({ project: 'tsconfig.app.json' })`.
+
+The same plugin comes as `mappergen/esbuild`, `mappergen/rollup`, `mappergen/webpack`
+and `mappergen/rspack`. A build on plain `tsc` runs `mappergen --emit` after it, and a
+process started with tsx, ts-node-dev or `node` itself adds `--import mappergen/register`.
+[Build integration](https://github.com/Hoegsgaard/mappergen/blob/main/docs/build-integration.md)
+shows each.
 
 ### 3. Write a mapper
 
@@ -124,8 +131,7 @@ const dto = sensorMapping.toDto({
 console.log(dto instanceof SensorDto); // true
 ```
 
-Run your normal Vite development or build command. To check mappings without a
-build:
+Run your normal development or build command. To check mappings without a build:
 
 ```sh
 npx mappergen --validate
@@ -217,7 +223,7 @@ typed `any` goes through a converter that takes `unknown`.
 
 - [Mapping rules reference](https://github.com/Hoegsgaard/mappergen/blob/main/docs/mapping-rules.md): every rule, with nested objects, lists, nullability and class targets.
 - [Troubleshooting](https://github.com/Hoegsgaard/mappergen/blob/main/docs/troubleshooting.md): build errors and what to change.
-- [Build integration](https://github.com/Hoegsgaard/mappergen/blob/main/docs/build-integration.md): entry points, Vitest, plugin order, supported Node and TypeScript versions.
+- [Build integration](https://github.com/Hoegsgaard/mappergen/blob/main/docs/build-integration.md): every bundler, plain `tsc`, tsx and ts-node-dev, CommonJS, supported Node and TypeScript versions.
 
 ## Examples
 

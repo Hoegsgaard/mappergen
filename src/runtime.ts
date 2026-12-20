@@ -9,7 +9,7 @@ export function getMapper<T extends object>(mapper: MapperClass<T>): T {
 	const descriptor = Object.getOwnPropertyDescriptor(mapper, marker);
 	if (descriptor?.value !== true) {
 		throw new Error(
-			`MapperGen: ${mapper.name} has not been generated. Enable mapperGen() in the Vite/Vitest configuration.`,
+			`MapperGen: ${mapper.name} has not been generated. Add the MapperGen plugin to the build that runs this code, or start Node with --import mappergen/register.`,
 		);
 	}
 

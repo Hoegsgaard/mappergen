@@ -49,7 +49,7 @@ export function createCallResolver(
 	ctx: AnalysisContext,
 	mappedFiles: readonly TypeScript.SourceFile[],
 ): CallResolver {
-	const { ts, checker, roots, imports } = ctx;
+	const { ts, checker, options, roots, imports } = ctx;
 	function fail(node: TypeScript.Node, message: string): never {
 		return ctx.diagnostics.fail(node, message);
 	}
@@ -75,13 +75,14 @@ export function createCallResolver(
 		qualifier: string,
 		exported: string,
 	): string {
-		// Module resolution substitutes the source extension, so the output one is emitted.
+		// Written the way the file writes its own relative imports, so it resolves wherever they do.
+		const style = importStyle(from);
 		const path = relative(dirname(from.fileName), mapper.getSourceFile().fileName)
 			.split(sep)
 			.join('/')
-			.replace(/\.tsx?$/, '.js')
-			.replace(/\.mts$/, '.mjs')
-			.replace(/\.cts$/, '.cjs');
+			.replace(/\.tsx?$/, style === 'ts' ? '.ts' : style === 'js' ? '.js' : '')
+			.replace(/\.mts$/, style === 'ts' ? '.mts' : '.mjs')
+			.replace(/\.cts$/, style === 'ts' ? '.cts' : '.cjs');
 
 		// Keyed by the qualifier: unique within the file, where a class name is not —
 		// two files may export mappers of the same name, imported under local aliases.
@@ -91,6 +92,30 @@ export function createCallResolver(
 			path.startsWith('.') ? path : `./${path}`,
 			{ kind: 'named', exported },
 		);
+	}
+
+	/** How the file spells relative imports: with the output extension, the source one, or none. */
+	function importStyle(file: TypeScript.SourceFile): 'js' | 'ts' | 'none' {
+		let seen = false;
+		for (const statement of file.statements) {
+			if (
+				!(ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) ||
+				!statement.moduleSpecifier ||
+				!ts.isStringLiteral(statement.moduleSpecifier) ||
+				!statement.moduleSpecifier.text.startsWith('.')
+			)
+				continue;
+			seen = true;
+			const specifier = statement.moduleSpecifier.text;
+			if (/\.[cm]?tsx?$/.test(specifier)) return 'ts';
+			if (/\.[cm]?jsx?$/.test(specifier)) return 'js';
+		}
+		if (seen) return 'none';
+		const resolution = options.moduleResolution;
+		return resolution === ts.ModuleResolutionKind.Node16 ||
+			resolution === ts.ModuleResolutionKind.NodeNext
+			? 'js'
+			: 'none';
 	}
 
 	function methodsNamed(

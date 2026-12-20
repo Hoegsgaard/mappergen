@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -142,6 +142,55 @@ assert.deepEqual(mapper.toDto({label: 'Sensor', secret: 'Hidden'}), {name: 'Sens
 
 		// Act & Assert: the consumer process asserts the mapped result.
 		run(process.execPath, ['run.js']);
+
+		// Arrange: a CommonJS consumer, typechecked under node16 and under node10 resolution.
+		const cjs = join(dir, 'cjs');
+		mkdirSync(cjs);
+		writeFileSync(join(cjs, 'package.json'), '{"type":"commonjs"}');
+		writeFileSync(
+			join(cjs, 'Mapping.ts'),
+			`import { getMapper, type MapperClass } from 'mappergen';
+/** @mapper */
+export abstract class Mapping {
+  abstract toDto(source: { label: string; secret: string }): { label: string };
+}
+export const mapper = getMapper(Mapping);
+export const klass: MapperClass<Mapping> = Mapping;
+`,
+		);
+		for (const compilerOptions of [
+			{ module: 'Node16' },
+			{ module: 'CommonJS', moduleResolution: 'Node10', ignoreDeprecations: '6.0' },
+		]) {
+			writeFileSync(
+				join(cjs, 'tsconfig.json'),
+				JSON.stringify({
+					compilerOptions: {
+						strict: true,
+						target: 'ES2022',
+						noEmit: true,
+						types: [],
+						...compilerOptions,
+					},
+					include: ['Mapping.ts'],
+				}),
+			);
+
+			// Act & Assert: the declarations resolve through the require condition and the root fields.
+			run(process.execPath, [join(dir, 'node_modules/@typescript/typescript6/bin/tsc6')], cjs);
+		}
+
+		// Act & Assert: require() loads the CommonJS runtime, not the ESM file.
+		writeFileSync(
+			join(cjs, 'run.cjs'),
+			`const assert = require('node:assert/strict');
+const runtime = require('mappergen');
+assert.equal(typeof runtime.getMapper, 'function');
+assert.match(require.resolve('mappergen'), /dist[\\/]cjs[\\/]runtime\.js$/);
+assert.match(require.resolve('mappergen/register'), /dist[\\/]register\.cjs$/);
+`,
+		);
+		run(process.execPath, ['run.cjs'], cjs);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

@@ -87,8 +87,14 @@ releases are managed by the project maintainer.
 - `src/compiler/diagnostics.ts`: error reporting with source locations.
 - `src/compiler/annotations.ts`: annotation syntax parsing, independent of compiler types.
 - `src/runtime.ts`: typed mapper instance lookup; no compiler or framework dependencies.
-- `src/vite.ts`: Vite lifecycle, transformation and dependency invalidation.
-- `src/cli.ts`: command-line validation.
+- `src/plugin.ts`: the one build plugin, on unplugin: generation at build start, serving
+  generated modules, and regeneration on change. `src/vite.ts`, `src/esbuild.ts`,
+  `src/rollup.ts`, `src/webpack.ts`, `src/rspack.ts` and `src/unplugin.ts` are its entries.
+- `src/hooks.ts`, `src/register.ts`, `src/register.cts`, `src/hooks-async.ts`: the Node
+  module hooks behind `mappergen/register`, with `src/compiler/transpile.ts` compiling
+  generated code for them and for `--emit`.
+- `scripts/build.mjs`: the build, including the CommonJS copy of the runtime.
+- `src/cli.ts`: command-line validation and `--emit`.
 - `test/`: compiler, diagnostics, runtime, CLI, source map and integration tests.
   `helpers/fixture.ts` builds temporary projects and runs generated mappers;
   `api.types.ts` checks the emitted public declarations during test compilation.

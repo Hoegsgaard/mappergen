@@ -8,6 +8,7 @@ import type { TypeTools } from './types.js';
 export interface AnalysisContext {
 	ts: typeof TypeScript;
 	checker: TypeScript.TypeChecker;
+	options: TypeScript.CompilerOptions;
 	roots: readonly string[];
 	diagnostics: Diagnostics;
 	types: TypeTools;

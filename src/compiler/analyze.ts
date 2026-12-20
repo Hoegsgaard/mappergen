@@ -73,7 +73,8 @@ export function analyze(
 	const checker = program.getTypeChecker();
 	const types = createTypeTools(ts, checker);
 	const imports = createImportRegistry();
-	const ctx: AnalysisContext = { ts, checker, roots, diagnostics, types, imports };
+	const options = program.getCompilerOptions();
+	const ctx: AnalysisContext = { ts, checker, options, roots, diagnostics, types, imports };
 	const copy = createCopyPlanner(checker, types);
 	const targets = createTargetAnalysis(ctx);
 	const mappedFiles = program

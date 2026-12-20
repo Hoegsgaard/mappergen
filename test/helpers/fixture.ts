@@ -51,6 +51,7 @@ export function mappers(
 	files: Record<string, string>,
 	compilerOptions: Record<string, unknown> = {},
 	include: readonly string[] = ['*.ts'],
+	packageJson: Record<string, unknown> = { type: 'module' },
 ): Fixture {
 	const dir = mkdtempSync(join(tmpdir(), 'mappergen-cross-'));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -59,7 +60,7 @@ export function mappers(
 	);
 	mkdirSync(join(dir, 'node_modules'));
 	symlinkSync(packageRoot, join(dir, 'node_modules/mappergen'), 'junction');
-	writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+	writeFileSync(join(dir, 'package.json'), JSON.stringify(packageJson));
 	const project = join(dir, 'tsconfig.json');
 	writeFileSync(
 		project,

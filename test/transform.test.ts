@@ -118,7 +118,7 @@ test('missing build integration fails immediately with an actionable error', () 
 	class NotGenerated {}
 
 	// Act & Assert
-	assert.throws(() => getMapper(NotGenerated), /Enable mapperGen/);
+	assert.throws(() => getMapper(NotGenerated), /Add the MapperGen plugin to the build/);
 });
 
 test('a subclass cannot accidentally inherit a generated marker', () => {

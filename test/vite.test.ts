@@ -59,10 +59,11 @@ export const userMapping = getMapper(UserMapping);
 
 async function change(server: import('vite').ViteDevServer, file: string, content: string) {
 	await new Promise<void>((resolve, reject) => {
+		// Generous: the suite runs bundler and test-runner processes alongside this watcher.
 		const timeout = setTimeout(() => {
 			server.watcher.off('change', listener);
 			reject(new Error(`Watcher did not observe ${file}`));
-		}, 5000);
+		}, 20000);
 		function listener(changed: string) {
 			if (changed !== file) return;
 			clearTimeout(timeout);
@@ -232,7 +233,7 @@ test('rejects an earlier plugin transformation instead of silently discarding it
 		});
 
 	// Assert
-	await assert.rejects(act(), /Place mapperGen\(\) before other pre-transform plugins/);
+	await assert.rejects(act(), /MapperGen has to run before plugins that transform mapper files/);
 });
 
 test('later plugins receive and preserve the generated mapper implementation', async (t) => {
@@ -274,6 +275,8 @@ test('browser bundles execute the public runtime without loading compiler or Vit
 	// Arrange
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mappergen-browser-')));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	mkdirSync(join(dir, 'node_modules'));
+	symlinkSync(dirname(dirname(runtime)), join(dir, 'node_modules/mappergen'), 'junction');
 	const entry = join(dir, 'entry.js');
 	writeFileSync(
 		entry,
@@ -289,7 +292,6 @@ export const result = getMapper(Mapping).toDto({ id: '1', secret: 'hidden' });`,
 		root: dir,
 		configFile: false,
 		logLevel: 'silent',
-		resolve: { alias: { mappergen: dirname(dirname(runtime)) } },
 		plugins: [
 			{
 				name: 'record-modules',

@@ -53,10 +53,12 @@ export function createTypeTools(ts: typeof TypeScript, checker: TypeScript.TypeC
 
 	return {
 		getSymbolType(symbol) {
-			const declaration = symbol?.valueDeclaration ?? symbol?.declarations?.[0];
-			if (!symbol || !declaration)
-				throw new Error('Unable to resolve a symbol declaration for mapping.');
-			return checker.getTypeOfSymbolAtLocation(symbol, declaration);
+			if (!symbol) throw new Error('Unable to resolve a symbol for mapping.');
+			// A property of a mapped type, such as a Prisma payload, has no declaration of its own.
+			const declaration = symbol.valueDeclaration ?? symbol.declarations?.[0];
+			return declaration
+				? checker.getTypeOfSymbolAtLocation(symbol, declaration)
+				: checker.getTypeOfSymbol(symbol);
 		},
 		isUnsupportedType,
 		isOpaque,
