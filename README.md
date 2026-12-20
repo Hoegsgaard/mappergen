@@ -9,6 +9,10 @@ Declare the mapping as an abstract method; matching fields are mapped automatica
 and one `@map` line covers each exception. No runtime reflection, framework or ORM
 required.
 
+Made for the TypeScript backend that turns database rows into DTOs and request
+bodies back into rows, with Prisma or any other ORM, in NestJS, TS:ED or plain Node,
+and wants that code checked at build time instead of written by hand.
+
 ```ts
 interface SensorRow {
 	id: string;
