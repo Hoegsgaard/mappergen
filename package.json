@@ -1,6 +1,6 @@
 {
 	"name": "mappergen",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"private": false,
 	"description": "Generate type-safe object mappers from TypeScript method signatures",
 	"keywords": [
