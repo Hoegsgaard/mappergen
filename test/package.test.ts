@@ -98,7 +98,7 @@ test('npm tarball exposes working declarations, CLI, compiler and runtime', () =
 import { getMapper } from 'mappergen';
 /** @mapper */
 export abstract class Mapping {
-  /** @map target=name source=label */
+  /** @map name = label */
   abstract toDto(source: { label: string; secret: string }): { name: string };
 }
 export const mapper = getMapper(Mapping);

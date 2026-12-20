@@ -3,12 +3,18 @@ import type { SourceMap } from 'magic-string';
 /** The runtime import generated code uses to reach another mapper, aliased so it cannot collide with handwritten names. */
 export const RUNTIME_ALIAS = '__mappergenGetMapper';
 
-/** Rules collected from one mapping method's tags, keyed by target field. */
-export interface FieldRule {
-	map?: string;
-	convert?: string;
-	delegate?: string;
+/** A dotted path into a value. Empty is `.`, the whole value. */
+export type Path = readonly string[];
+
+/** A method named in a rule: on this mapper, or qualified with another mapper's name. */
+export interface MethodRef {
+	mapper?: string;
+	method: string;
 }
+
+/** One parsed `@map` or `@ignore` tag. */
+export type Rule =
+	{ kind: 'map'; target: Path; source: Path; via?: MethodRef } | { kind: 'ignore'; target: Path };
 
 export type Empty = 'null' | 'undefined';
 
@@ -53,18 +59,21 @@ export interface MapperPlan {
 	methods: MethodPlan[];
 }
 
-export interface ContractImport {
+export type ImportBinding =
+	{ kind: 'named'; exported: string } | { kind: 'default' } | { kind: 'namespace' };
+
+/** A value import generated code adds to a file, under an alias that cannot collide with handwritten names. */
+export interface ImportPlan {
 	alias: string;
-	exported: string;
 	specifier: string;
+	binding: ImportBinding;
 }
 
 export interface FilePlan {
 	fileName: string;
 	text: string;
 	mappers: MapperPlan[];
-	needsRuntime: boolean;
-	contracts: ContractImport[];
+	imports: ImportPlan[];
 }
 
 export interface GeneratedMapper {

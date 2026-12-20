@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import MagicString from 'magic-string';
 
 import {
-	RUNTIME_ALIAS,
 	type Expr,
 	type FilePlan,
 	type GeneratedMapper,
@@ -90,18 +89,15 @@ export function emitFile(plan: FilePlan): GeneratedMapper {
 		});
 	}
 
-	if (plan.needsRuntime)
-		edits.push({
-			start: 0,
-			end: 0,
-			text: `import { getMapper as ${RUNTIME_ALIAS} } from 'mappergen';\n`,
-		});
-	for (const { alias, exported, specifier } of plan.contracts)
-		edits.push({
-			start: 0,
-			end: 0,
-			text: `import { ${exported} as ${alias} } from ${specifier};\n`,
-		});
+	for (const { alias, specifier, binding } of plan.imports) {
+		const clause =
+			binding.kind === 'named'
+				? `{ ${binding.exported} as ${alias} }`
+				: binding.kind === 'default'
+					? alias
+					: `* as ${alias}`;
+		edits.push({ start: 0, end: 0, text: `import ${clause} from ${JSON.stringify(specifier)};\n` });
+	}
 
 	const content = new MagicString(plan.text);
 	for (const edit of edits.sort((a, b) => b.start - a.start)) {

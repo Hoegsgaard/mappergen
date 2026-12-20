@@ -1,28 +1,46 @@
 import type TypeScript from '@typescript/typescript6';
 
-import { parseFieldRule } from './annotations.js';
+import { parseRule } from './annotations.js';
+import { createCallResolver, formatMethodRef, type ResolvedCall } from './calls.js';
 import type { AnalysisContext } from './context.js';
 import { createCopyPlanner } from './copy.js';
-import { createDelegateResolver } from './delegates.js';
 import type { Diagnostics } from './diagnostics.js';
+import { createImportRegistry } from './imports.js';
 import type {
 	Empty,
 	Expr,
 	FieldPlan,
-	FieldRule,
 	FilePlan,
 	Guard,
 	MapperPlan,
 	MethodPlan,
+	MethodRef,
+	Rule,
 } from './model.js';
-import { hasModifier, isMapper, jsDocTags, tagText } from './syntax.js';
+import { hasModifier, isMapper, jsDocTags, suggest, tagText } from './syntax.js';
 import { createTargetAnalysis } from './targets.js';
 import { createTypeTools } from './types.js';
 
-const RULE_TAGS = new Set(['map', 'convert', 'delegate']);
-type RuleTag = 'map' | 'convert' | 'delegate';
+const RULE_TAGS = ['map', 'ignore'] as const;
+const REMOVED_TAGS = new Map<string, string>([
+	['convert', '@convert was replaced by @map: write @map target = converter(source).'],
+	[
+		'delegate',
+		'@delegate was replaced by @map: write @map target = mappingMethod(source), or @map . = mappingMethod(.) on a list mapping method.',
+	],
+]);
 
-/** Resolve every @mapper contract in the project into a plan, reporting all errors found. */
+/** What one object mapping method maps from and to. */
+interface ObjectScope {
+	method: TypeScript.MethodDeclaration;
+	mapperClass: TypeScript.ClassDeclaration;
+	file: TypeScript.SourceFile;
+	sourceType: TypeScript.Type;
+	sourceProperties: ReadonlyMap<string, TypeScript.Symbol>;
+	isClass: boolean;
+}
+
+/** Resolve every @mapper class in the project into a plan, reporting all errors found. */
 export function analyze(
 	ts: typeof TypeScript,
 	program: TypeScript.Program,
@@ -31,58 +49,80 @@ export function analyze(
 ): FilePlan[] {
 	const checker = program.getTypeChecker();
 	const types = createTypeTools(ts, checker);
-	const ctx: AnalysisContext = { ts, checker, roots, diagnostics, types };
+	const imports = createImportRegistry();
+	const ctx: AnalysisContext = { ts, checker, roots, diagnostics, types, imports };
 	const copy = createCopyPlanner(checker, types);
 	const targets = createTargetAnalysis(ctx);
 	const mappedFiles = program
 		.getSourceFiles()
 		.filter((file) => roots.includes(file.fileName) && !file.isDeclarationFile);
-	const delegates = createDelegateResolver(ctx, mappedFiles);
+	const calls = createCallResolver(ctx, mappedFiles);
+	const describe = (type: TypeScript.Type): string => checker.typeToString(type);
 
 	function fail(node: TypeScript.Node, message: string): never {
 		return diagnostics.fail(node, message);
 	}
 
-	function ruleTags(method: TypeScript.MethodDeclaration): [RuleTag, TypeScript.JSDocTag][] {
-		return jsDocTags(ts, method).flatMap((tag) => {
+	/** The rules on a mapping method, in order. Other tags are left alone unless they look like a rule. */
+	function rulesOf(method: TypeScript.MethodDeclaration): [Rule, TypeScript.JSDocTag][] {
+		const rules: [Rule, TypeScript.JSDocTag][] = [];
+		for (const tag of jsDocTags(ts, method)) {
 			const name = tag.tagName.text;
-			return RULE_TAGS.has(name) ? [[name as RuleTag, tag]] : [];
-		});
-	}
-
-	function parseRule(
-		tagName: RuleTag,
-		tag: TypeScript.JSDocTag,
-	): ReturnType<typeof parseFieldRule> {
-		try {
-			return parseFieldRule(tagName, tagText(tag));
-		} catch (error) {
-			fail(tag, error instanceof Error ? error.message : String(error));
+			if (name === 'map' || name === 'ignore') {
+				try {
+					rules.push([parseRule(name, tagText(tag)), tag]);
+				} catch (error) {
+					fail(tag, error instanceof Error ? error.message : String(error));
+				}
+				continue;
+			}
+			const removed = REMOVED_TAGS.get(name);
+			if (removed) fail(tag, removed);
+			if (name === 'inverse')
+				fail(tag, '@inverse is reserved for inverse mappings and not supported yet.');
+			const hint = suggest(name, RULE_TAGS);
+			if (hint) fail(tag, `Unknown tag '@${name}'. Did you mean '@${hint}'?`);
 		}
+		return rules;
 	}
 
 	function collectRules(
 		method: TypeScript.MethodDeclaration,
 		properties: readonly TypeScript.Symbol[],
-	): Map<string, FieldRule> {
-		const rules = new Map<string, FieldRule>();
-		for (const [tagName, tag] of ruleTags(method)) {
-			const { key, value } = parseRule(tagName, tag);
-			if (key === undefined)
-				fail(
-					tag,
-					'Expected @delegate targetField mappingMethod; a single argument names the element mapping method of a list mapping method.',
-				);
-			if (!properties.some((p) => p.name === key)) fail(tag, `Unknown target field '${key}'.`);
-
-			const rule = rules.get(key) ?? {};
-			if (rule[tagName]) fail(tag, `Duplicate @${tagName} for '${key}'.`);
-			rule[tagName] = value;
-			if (rule.convert && rule.delegate)
-				fail(tag, `Field '${key}' cannot have both @convert and @delegate.`);
-			rules.set(key, rule);
+	): Map<string, Rule> {
+		const rules = new Map<string, Rule>();
+		for (const [rule, tag] of rulesOf(method)) {
+			const [name, ...rest] = rule.target;
+			if (name === undefined)
+				fail(tag, "'.' names the whole result; on an object mapping method, name a target field.");
+			if (rest.length)
+				fail(tag, `Nested target paths such as '${rule.target.join('.')}' are not supported yet.`);
+			if (!properties.some((p) => p.name === name)) fail(tag, `Unknown target field '${name}'.`);
+			if (rules.has(name)) fail(tag, `Duplicate rule for '${name}'.`);
+			rules.set(name, rule);
 		}
 		return rules;
+	}
+
+	/** The one rule a list mapping method may carry: `@map . = mappingMethod(.)`. */
+	function elementRule(method: TypeScript.MethodDeclaration): MethodRef | undefined {
+		let found: MethodRef | undefined;
+		for (const [rule, tag] of rulesOf(method)) {
+			if (rule.kind !== 'map' || rule.target.length || rule.source.length || !rule.via)
+				fail(
+					tag,
+					'A list mapping method maps elements, not fields: write @map . = mappingMethod(.).',
+				);
+			if (found) fail(tag, 'Duplicate rule for the elements.');
+			found = rule.via;
+		}
+		return found;
+	}
+
+	function parameterTypeOf(call: ResolvedCall): TypeScript.Type | undefined {
+		return call.signature.parameters.length === 1
+			? types.getSymbolType(call.signature.parameters[0])
+			: undefined;
 	}
 
 	function planList(
@@ -97,104 +137,122 @@ export function analyze(
 		if (!from || !to) {
 			fail(
 				method,
-				`A list mapping method must have an array source and an array target; received ${checker.typeToString(source)} and ${checker.typeToString(target)}.`,
+				`A list mapping method must have an array source and an array target; received ${describe(source)} and ${describe(target)}.`,
 			);
 		}
 		if (types.isUnsupportedType(from) || types.isUnsupportedType(to)) {
 			fail(method, 'List elements have an unsupported type.');
 		}
 
-		let delegate: string | undefined;
-		for (const [tagName, tag] of ruleTags(method)) {
-			if (tagName !== 'delegate') {
-				fail(
-					tag,
-					`@${tagName} is not supported on a list mapping method: it maps elements, not fields.`,
-				);
-			}
-			const parsedRule = parseRule(tagName, tag);
-			if (parsedRule.key !== undefined) {
-				fail(
-					tag,
-					'@delegate on a list mapping method names only the element mapping method, as @delegate mappingMethod.',
-				);
-			}
-			if (delegate) fail(tag, 'Duplicate @delegate for the elements.');
-			delegate = parsedRule.value;
-		}
-
-		if (!delegate) {
+		const ref = elementRule(method);
+		if (!ref) {
 			const copied = copy.copyArray(source, target, { kind: 'source' }, 0);
 			if (!copied) {
 				fail(
 					method,
-					'Elements need an explicit rule: add @delegate to map them with another mapping method.',
+					'Elements need an explicit rule: add @map . = mappingMethod(.) to map each element with another mapping method.',
 				);
 			}
 			return copied;
 		}
 
-		const { callee, signature } = delegates.resolveDelegate(delegate, method, mapperClass, file);
-		const parameterType =
-			signature.parameters.length === 1 ? types.getSymbolType(signature.parameters[0]) : undefined;
-		if (
-			parameterType === undefined ||
-			!checker.isTypeAssignableTo(checker.getNonNullableType(from), parameterType)
-		) {
-			fail(
-				method,
-				`Delegate '${delegate}' cannot accept elements of type ${checker.typeToString(from)}.`,
-			);
+		const label = formatMethodRef(ref);
+		const call = calls.resolve(ref, method, mapperClass, file);
+		const parameterType = parameterTypeOf(call);
+		const accepts = (value: TypeScript.Type): boolean =>
+			parameterType !== undefined && checker.isTypeAssignableTo(value, parameterType);
+		const returned = checker.getReturnTypeOfSignature(call.signature);
+		const produces = (expected: TypeScript.Type): boolean =>
+			!types.isUnsupportedType(returned) && checker.isTypeAssignableTo(returned, expected);
+		const what = call.generated ? 'Mapping method' : 'Converter';
+
+		// The whole list fits the method: call it once. A converter gets nothing else.
+		if (accepts(source) || !call.generated) {
+			if (!accepts(source))
+				fail(method, `${what} '${label}' cannot accept the source (${describe(source)}).`);
+			if (!produces(target))
+				fail(method, `${what} '${label}' cannot produce the target (${describe(target)}).`);
+			return { kind: 'call', callee: call.callee, argument: { kind: 'source' } };
 		}
 
-		const delegated = checker.getReturnTypeOfSignature(signature);
-		if (
-			types.isUnsupportedType(delegated) ||
-			!checker.isTypeAssignableTo(delegated, checker.getNonNullableType(to))
-		) {
+		if (!accepts(checker.getNonNullableType(from)))
+			fail(method, `Mapping method '${label}' cannot accept elements of type ${describe(from)}.`);
+		if (!produces(checker.getNonNullableType(to)))
 			fail(
 				method,
-				`Delegate '${delegate}' cannot produce elements of target ${checker.typeToString(target)}.`,
+				`Mapping method '${label}' cannot produce elements of target ${describe(target)}.`,
 			);
-		}
 
-		const mapped = copy.delegateElements(callee, { kind: 'source' }, from, to);
+		const mapped = copy.mapElements(call.callee, { kind: 'source' }, from, to);
 		if (!mapped) {
 			fail(
 				method,
-				`Elements of type ${checker.typeToString(from)} allow null or undefined, but the target elements (${checker.typeToString(to)}) do not.`,
+				`Elements of type ${describe(from)} allow null or undefined, but the target elements (${describe(to)}) do not.`,
 			);
 		}
 		return mapped;
 	}
 
+	/** An ignored target must be fine without a value: optional, or a class field with a default. */
+	function assertIgnorable(property: TypeScript.Symbol, scope: ObjectScope): void {
+		if (property.flags & ts.SymbolFlags.Optional) return;
+		const declaration = property.valueDeclaration;
+		if (
+			scope.isClass &&
+			declaration &&
+			ts.isPropertyDeclaration(declaration) &&
+			(declaration.initializer ||
+				types.hasFlag(types.getSymbolType(property), ts.TypeFlags.Undefined))
+		)
+			return;
+		fail(
+			scope.method,
+			`Target '${property.name}' cannot be ignored: it is required and has no default. Make it optional${scope.isClass ? ' or give it an initializer' : ''}.`,
+		);
+	}
+
 	function planField(
 		property: TypeScript.Symbol,
-		rule: FieldRule,
-		sourceProperties: ReadonlyMap<string, TypeScript.Symbol>,
-		method: TypeScript.MethodDeclaration,
-		mapperClass: TypeScript.ClassDeclaration,
-		file: TypeScript.SourceFile,
-	): FieldPlan {
+		rule: Rule | undefined,
+		scope: ObjectScope,
+	): FieldPlan | undefined {
+		const { method } = scope;
+		if (rule?.kind === 'ignore') {
+			assertIgnorable(property, scope);
+			return undefined;
+		}
+
 		const targetType = types.getSymbolType(property);
 		if (types.isUnsupportedType(targetType))
 			fail(method, `Target '${property.name}' has an unsupported type.`);
 
-		const sourceName = rule.map ?? property.name;
-		const sourceProperty = sourceProperties.get(sourceName);
-		if (!sourceProperty)
+		const sourcePath = rule?.source ?? [property.name];
+		const [sourceName, ...rest] = sourcePath;
+		if (rest.length)
+			fail(method, `Nested source paths such as '${sourcePath.join('.')}' are not supported yet.`);
+
+		// `.` maps from the whole source, which no field access or optionality applies to.
+		const what = sourceName === undefined ? 'the source' : `field '${sourceName}'`;
+		const sourceLabel = sourceName === undefined ? 'the source' : `'${sourceName}'`;
+		const sourceProperty =
+			sourceName === undefined ? undefined : scope.sourceProperties.get(sourceName);
+		if (sourceName !== undefined && !sourceProperty)
 			fail(
 				method,
-				`Unmapped target '${property.name}': source field '${sourceName}' is missing (optional fields also require an explicit source).`,
+				`Unmapped target '${property.name}': source field '${sourceName}' is missing. Add @map ${property.name} = sourceField, or @ignore ${property.name} if the target is optional.`,
 			);
 
-		const sourceType = types.getSymbolType(sourceProperty);
+		const sourceType =
+			sourceProperty === undefined ? scope.sourceType : types.getSymbolType(sourceProperty);
 		if (types.isUnsupportedType(sourceType))
-			fail(method, `Source '${sourceName}' has an unsupported type.`);
+			fail(method, `Source ${what} has an unsupported type.`);
 
 		// Captured before expression is rewritten, so a guard never wraps a conversion.
-		const access: Expr = { kind: 'access', field: sourceName };
-		const sourceOptional = Boolean(sourceProperty.flags & ts.SymbolFlags.Optional);
+		const access: Expr =
+			sourceName === undefined ? { kind: 'source' } : { kind: 'access', field: sourceName };
+		const sourceOptional = Boolean(
+			sourceProperty && sourceProperty.flags & ts.SymbolFlags.Optional,
+		);
 		const targetOptional = Boolean(property.flags & ts.SymbolFlags.Optional);
 		// Reading an optional property yields `T | undefined`, even under
 		// exactOptionalPropertyTypes, where the symbol type drops that member.
@@ -203,7 +261,6 @@ export function analyze(
 			: sourceType;
 		const targetNull = types.hasFlag(targetType, ts.TypeFlags.Null);
 		const targetUndefined = types.hasFlag(targetType, ts.TypeFlags.Undefined);
-		const describe = (type: TypeScript.Type): string => checker.typeToString(type);
 		let expression: Expr = access;
 		// When set, the field is emitted conditionally rather than assigned.
 		let guard: Guard | undefined;
@@ -217,7 +274,7 @@ export function analyze(
 			else
 				fail(
 					method,
-					`Field '${property.name}': ${reason}; make the target optional or allow null or undefined, or add @convert.`,
+					`Field '${property.name}': ${reason}; make the target optional or allow null or undefined, or add a converter.`,
 				);
 		};
 		const whenPresent =
@@ -229,113 +286,70 @@ export function analyze(
 				otherwise: { kind: 'literal', text: empty },
 			});
 
-		if (rule.delegate) {
-			const { callee, signature } = delegates.resolveDelegate(
-				rule.delegate,
-				method,
-				mapperClass,
-				file,
-			);
-			const parameterType =
-				signature.parameters.length === 1
-					? types.getSymbolType(signature.parameters[0])
-					: undefined;
+		if (rule?.kind === 'map' && rule.via) {
+			const label = formatMethodRef(rule.via);
+			const call = calls.resolve(rule.via, method, scope.mapperClass, scope.file);
+			const parameterType = parameterTypeOf(call);
 			const accepts = (value: TypeScript.Type): boolean =>
 				parameterType !== undefined && checker.isTypeAssignableTo(value, parameterType);
+			const returned = checker.getReturnTypeOfSignature(call.signature);
+			const produces = (expected: TypeScript.Type): boolean =>
+				!types.isUnsupportedType(returned) && checker.isTypeAssignableTo(returned, expected);
 
-			// A generated mapping method cannot declare a nullable parameter, so
-			// the call site drops the empty case instead of passing it on.
-			const input = checker.getNonNullableType(readType);
-			const fromElement = types.elementTypeOf(input);
-			const toElement = types.elementTypeOf(checker.getNonNullableType(targetType));
-			const delegated = checker.getReturnTypeOfSignature(signature);
-			const produces = (expected: TypeScript.Type, what: string): void => {
-				if (types.isUnsupportedType(delegated) || !checker.isTypeAssignableTo(delegated, expected))
+			if (!call.generated) {
+				// Handwritten converters stay exact: the value is passed as declared.
+				if (!accepts(readType))
+					fail(method, `Converter '${label}' cannot accept ${what} (${describe(readType)}).`);
+				if (!produces(targetType))
 					fail(
 						method,
-						`Delegate '${rule.delegate}' cannot produce ${what} '${property.name}' (${describe(targetType)}).`,
+						`Converter '${label}' cannot produce target '${property.name}' (${describe(targetType)}).`,
 					);
-			};
-
-			let call: Expr;
-			if (accepts(input)) {
-				produces(targetType, 'target');
-				call = { kind: 'call', callee, argument: access };
-			} else if (fromElement && toElement && accepts(checker.getNonNullableType(fromElement))) {
-				produces(checker.getNonNullableType(toElement), 'elements of target');
-				const mapped = copy.delegateElements(callee, access, fromElement, toElement);
-				if (!mapped)
-					fail(
-						method,
-						`Field '${property.name}': elements of '${sourceName}' allow null or undefined, but the target elements (${describe(toElement)}) do not.`,
-					);
-				call = mapped;
+				expression = { kind: 'call', callee: call.callee, argument: access };
 			} else {
-				fail(
-					method,
-					fromElement
-						? `Delegate '${rule.delegate}' cannot accept field '${sourceName}' (${describe(input)}) or its elements (${describe(fromElement)}).`
-						: `Delegate '${rule.delegate}' cannot accept field '${sourceName}' (${describe(input)}).`,
-				);
+				// A generated mapping method cannot declare a nullable parameter, so
+				// the call site drops the empty case instead of passing it on.
+				const input = checker.getNonNullableType(readType);
+				const fromElement = types.elementTypeOf(input);
+				const toElement = types.elementTypeOf(checker.getNonNullableType(targetType));
+				const mustProduce = (expected: TypeScript.Type, which: string): void => {
+					if (!produces(expected))
+						fail(
+							method,
+							`Mapping method '${label}' cannot produce ${which} '${property.name}' (${describe(targetType)}).`,
+						);
+				};
+
+				let mapped: Expr;
+				if (accepts(input)) {
+					mustProduce(targetType, 'target');
+					mapped = { kind: 'call', callee: call.callee, argument: access };
+				} else if (fromElement && toElement && accepts(checker.getNonNullableType(fromElement))) {
+					mustProduce(checker.getNonNullableType(toElement), 'elements of target');
+					const elements = copy.mapElements(call.callee, access, fromElement, toElement);
+					if (!elements)
+						fail(
+							method,
+							`Field '${property.name}': elements of ${sourceLabel} allow null or undefined, but the target elements (${describe(toElement)}) do not.`,
+						);
+					mapped = elements;
+				} else {
+					fail(
+						method,
+						fromElement
+							? `Mapping method '${label}' cannot accept ${what} (${describe(input)}) or its elements (${describe(fromElement)}).`
+							: `Mapping method '${label}' cannot accept ${what} (${describe(input)}).`,
+					);
+				}
+
+				expression = mapped;
+				if (types.isEmpty(readType))
+					lift(
+						{ kind: 'present', argument: access },
+						whenPresent(mapped),
+						`'${label}' cannot receive ${describe(readType)}`,
+					);
 			}
-
-			expression = call;
-			if (types.isEmpty(readType))
-				lift(
-					{ kind: 'present', argument: access },
-					whenPresent(call),
-					`'${rule.delegate}' cannot receive ${describe(readType)}`,
-				);
-		} else if (rule.convert) {
-			const converter = mapperClass.members.find(
-				(m): m is TypeScript.MethodDeclaration =>
-					ts.isMethodDeclaration(m) &&
-					ts.isIdentifier(m.name) &&
-					m.name.text === rule.convert &&
-					!!m.body,
-			);
-			if (
-				!converter ||
-				hasModifier(ts, converter, ts.SyntaxKind.PrivateKeyword) ||
-				hasModifier(ts, converter, ts.SyntaxKind.StaticKeyword) ||
-				converter.typeParameters?.length
-			) {
-				const abstract = mapperClass.members.some(
-					(m) =>
-						ts.isMethodDeclaration(m) &&
-						ts.isIdentifier(m.name) &&
-						m.name.text === rule.convert &&
-						hasModifier(ts, m, ts.SyntaxKind.AbstractKeyword),
-				);
-				fail(
-					method,
-					abstract
-						? `Converter '${rule.convert}' is an abstract mapping method; use @delegate to generate the nested mapping.`
-						: `Converter '${rule.convert}' must be a concrete public/protected instance method on the contract.`,
-				);
-			}
-
-			const conversion = checker.getSignatureFromDeclaration(converter);
-			if (!conversion) fail(converter, 'Unable to resolve converter signature.');
-			// Handwritten converters stay exact: the field is passed as declared.
-			if (
-				conversion.parameters.length !== 1 ||
-				!checker.isTypeAssignableTo(readType, types.getSymbolType(conversion.parameters[0]))
-			) {
-				fail(
-					method,
-					`Converter '${rule.convert}' cannot accept field '${sourceName}' (${describe(readType)}).`,
-				);
-			}
-
-			const converted = checker.getReturnTypeOfSignature(conversion);
-			if (types.isUnsupportedType(converted) || !checker.isTypeAssignableTo(converted, targetType))
-				fail(
-					method,
-					`Converter '${rule.convert}' cannot produce target '${property.name}' (${describe(targetType)}).`,
-				);
-
-			expression = { kind: 'call', callee: `this.${rule.convert}`, argument: expression };
 		} else {
 			const copied = copy.copyArray(
 				checker.getNonNullableType(readType),
@@ -355,7 +369,7 @@ export function analyze(
 				if (!types.canCopyDirectly(sourceType) || !types.canCopyDirectly(targetType))
 					fail(
 						method,
-						`Field '${property.name}' needs an explicit rule: add @delegate to map it with another mapping method, or @convert for a handwritten conversion.`,
+						`Field '${property.name}' needs an explicit rule: @map ${property.name} = method(${sourceName ?? '.'}), where method is a mapping method or a converter.`,
 					);
 
 				// Compare payloads; null/undefined differences are lifted below, not rejected.
@@ -367,7 +381,7 @@ export function analyze(
 				)
 					fail(
 						method,
-						`Field '${property.name}': ${describe(readType)} is not assignable to ${describe(targetType)}; add @convert.`,
+						`Field '${property.name}': ${describe(readType)} is not assignable to ${describe(targetType)}; add a converter.`,
 					);
 
 				// Absence alone is handled by the `in` guard; a declared `undefined` is not.
@@ -384,7 +398,8 @@ export function analyze(
 						(empty) => ({ kind: 'coalesce', argument: access, empty }),
 						`${describe(readType)} is not assignable to ${describe(targetType)}`,
 					);
-				else if (targetOptional && sourceOptional) guard = { kind: 'has', field: sourceName };
+				else if (targetOptional && sourceOptional && sourceName !== undefined)
+					guard = { kind: 'has', field: sourceName };
 			}
 		}
 
@@ -447,19 +462,18 @@ export function analyze(
 		const properties = targets.targetFields(target, method, constructor !== undefined);
 		if (!properties.length) fail(method, 'Empty targets are unsupported.');
 
+		const scope: ObjectScope = {
+			method,
+			mapperClass,
+			file,
+			sourceType: source,
+			sourceProperties,
+			isClass: constructor !== undefined,
+		};
 		const rules = collectRules(method, properties);
 		const fields: FieldPlan[] = [];
 		for (const property of properties) {
-			const field = diagnostics.collect(() =>
-				planField(
-					property,
-					rules.get(property.name) ?? {},
-					sourceProperties,
-					method,
-					mapperClass,
-					file,
-				),
-			);
+			const field = diagnostics.collect(() => planField(property, rules.get(property.name), scope));
 			if (field) fields.push(field);
 		}
 
@@ -488,7 +502,7 @@ export function analyze(
 		if (
 			mapperClass.members.some((m) => ts.isConstructorDeclaration(m) || ts.isPropertyDeclaration(m))
 		) {
-			fail(mapperClass, 'Mapper contracts cannot have constructors or instance fields.');
+			fail(mapperClass, 'A mapper cannot declare constructors or instance fields.');
 		}
 
 		const methods: MethodPlan[] = [];
@@ -504,23 +518,34 @@ export function analyze(
 		return { name: mapperClass.name.text, end: mapperClass.end, methods };
 	}
 
+	/** A class that is not a mapper but carries a tag spelled almost like @mapper was meant to be one. */
+	function checkMapperTag(declaration: TypeScript.ClassDeclaration): void {
+		if (!hasModifier(ts, declaration, ts.SyntaxKind.AbstractKeyword)) return;
+		for (const tag of jsDocTags(ts, declaration)) {
+			const name = tag.tagName.text;
+			if (suggest(name, ['mapper'])) fail(tag, `Unknown tag '@${name}'. Did you mean '@mapper'?`);
+		}
+	}
+
 	const plans: FilePlan[] = [];
 	for (const file of mappedFiles) {
 		const mappers: MapperPlan[] = [];
 		for (const statement of file.statements) {
-			if (!ts.isClassDeclaration(statement) || !isMapper(ts, statement)) continue;
+			if (!ts.isClassDeclaration(statement)) continue;
+			if (!isMapper(ts, statement)) {
+				diagnostics.collect(() => checkMapperTag(statement));
+				continue;
+			}
 			const mapper = diagnostics.collect(() => planMapper(statement, file));
 			if (mapper) mappers.push(mapper);
 		}
 		if (!mappers.length) continue;
 
-		const needs = delegates.needsFor(file.fileName);
 		plans.push({
 			fileName: file.fileName,
 			text: file.text,
 			mappers,
-			needsRuntime: needs.runtime,
-			contracts: [...needs.contracts.values()],
+			imports: imports.forFile(file.fileName),
 		});
 	}
 	return plans;

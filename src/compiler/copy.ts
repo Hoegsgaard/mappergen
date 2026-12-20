@@ -12,7 +12,7 @@ export interface CopyPlanner {
 		depth: number,
 	): Expr | undefined;
 	/** Map each element of an array with a mapping method. */
-	delegateElements(
+	mapElements(
 		callee: string,
 		expression: Expr,
 		from: TypeScript.Type,
@@ -59,7 +59,7 @@ export function createCopyPlanner(checker: TypeScript.TypeChecker, types: TypeTo
 		return element ? { kind: 'map', argument: expression, item, body: element } : undefined;
 	}
 
-	function delegateElements(
+	function mapElements(
 		callee: string,
 		expression: Expr,
 		from: TypeScript.Type,
@@ -84,5 +84,5 @@ export function createCopyPlanner(checker: TypeScript.TypeChecker, types: TypeTo
 			: undefined;
 	}
 
-	return { copyArray, delegateElements };
+	return { copyArray, mapElements };
 }

@@ -44,8 +44,8 @@ interface Dto { id: string; name: string; reading: number }
 /** @mapper */
 export abstract class SensorMapping {
   /**
-   * @map target=name source=sensorName
-   * @convert reading convert
+   * @map name = sensorName
+   * @map reading = convert(reading)
    */
   abstract toDto(row: Row): Dto;
   protected convert(value: string): number { return Number(value); }
@@ -99,7 +99,7 @@ test('single source-file API executes generated methods without writing generate
 	assert.equal(repeated, sensorMapping);
 });
 
-test('transformation detects new required target fields and never edits the contract', (t) => {
+test('transformation detects new required target fields and never edits the handwritten file', (t) => {
 	// Arrange
 	const f = fixture(t);
 	const original = readFileSync(f.source, 'utf8').replace(
@@ -161,12 +161,12 @@ for (const args of [['--check'], ['--typescript'], ['--project'], ['--project', 
 	});
 }
 
-test('runtime reuses each mapper instance without sharing instances between contracts', () => {
+test('runtime reuses each mapper instance without sharing instances between mappers', () => {
 	// Arrange
 	class First {}
 	class Second {}
-	for (const contract of [First, Second]) {
-		Object.defineProperty(contract, Symbol.for('mappergen/generated'), { value: true });
+	for (const mapper of [First, Second]) {
+		Object.defineProperty(mapper, Symbol.for('mappergen/generated'), { value: true });
 	}
 
 	// Act

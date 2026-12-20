@@ -1,6 +1,7 @@
 import type TypeScript from '@typescript/typescript6';
 
 import type { AnalysisContext } from './context.js';
+import type { ImportBinding } from './model.js';
 import { hasModifier, isTypeOnlyImport } from './syntax.js';
 
 export interface TargetAnalysis {
@@ -80,7 +81,12 @@ export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
 
 		let rootName: TypeScript.EntityName = returnType.typeName;
 		while (ts.isQualifiedName(rootName)) rootName = rootName.left;
-		if (isTypeOnlyImport(ts, checker.getSymbolAtLocation(rootName))) {
+		const rootSymbol = checker.getSymbolAtLocation(rootName);
+		// An erased import leaves nothing to construct, so generate a value import of the same binding.
+		const root = isTypeOnlyImport(ts, rootSymbol)
+			? importTarget(method.getSourceFile(), rootSymbol, rootName.text)
+			: rootName.text;
+		if (root === undefined) {
 			fail(
 				method,
 				'Class targets need a runtime import. Replace import type with a regular import.',
@@ -108,7 +114,42 @@ export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
 		}
 
 		// The final compiler pass also checks constructor visibility and runtime name resolution.
-		return returnType.getText();
+		return root + returnType.getText().slice(rootName.text.length);
+	}
+
+	/** Import the class behind a type-only import under an alias; undefined for an import shape with no value form. */
+	function importTarget(
+		file: TypeScript.SourceFile,
+		symbol: TypeScript.Symbol | undefined,
+		local: string,
+	): string | undefined {
+		const declaration = symbol?.declarations?.[0];
+		if (!declaration) return undefined;
+		let source: TypeScript.Node | undefined;
+		let binding: ImportBinding | undefined;
+		if (ts.isImportSpecifier(declaration)) {
+			source = declaration.parent.parent.parent;
+			binding = { kind: 'named', exported: (declaration.propertyName ?? declaration.name).text };
+		} else if (ts.isImportClause(declaration)) {
+			source = declaration.parent;
+			binding = { kind: 'default' };
+		} else if (ts.isNamespaceImport(declaration)) {
+			source = declaration.parent.parent;
+			binding = { kind: 'namespace' };
+		}
+		if (
+			!source ||
+			!binding ||
+			!ts.isImportDeclaration(source) ||
+			!ts.isStringLiteral(source.moduleSpecifier)
+		)
+			return undefined;
+		return ctx.imports.add(
+			file.fileName,
+			`__mappergenTarget${local}`,
+			source.moduleSpecifier.text,
+			binding,
+		);
 	}
 
 	function targetFields(

@@ -24,7 +24,7 @@ test('source maps preserve converter lines after multiple generated methods, inc
 /** @mapper */
 export abstract class SensorMapping {
   abstract first(source: { id: string }): { id: string };
-  /** @convert reading convert */
+  /** @map reading = convert(reading) */
   abstract second(source: { reading: string }): { reading: number };
   protected convert(value: string): number {
     throw new Error('Invalid reading: ' + value);

@@ -16,7 +16,7 @@ export class UserDto {
 export abstract class UserMapping {
 	abstract toDto(source: UserRow): UserDto;
 
-	/** @delegate toDto */
+	/** @map . = toDto(.) */
 	abstract toDtos(source: readonly UserRow[]): UserDto[];
 }
 

@@ -7,7 +7,7 @@ import { generate } from 'mappergen/compiler';
 
 import ts from '@typescript/typescript6';
 
-import { contracts, execute, executeFile, fixture } from './helpers/fixture.js';
+import { execute, executeFile, fixture, mappers } from './helpers/fixture.js';
 
 test('generates executable methods; maps inherited fields and converters; excludes internal fields', async (t) => {
 	// Arrange
@@ -20,9 +20,9 @@ interface Dto extends Base { name: string; reading: number; description?: string
 /** @mapper */
 export abstract class Mapper {
   /**
-   * @map target=name source=sensorName
-   * @convert reading number
-   * @convert description optional
+   * @map name = sensorName
+   * @map reading = number(reading)
+   * @map description = optional(description)
    */
   abstract toDto(source: Row): Dto;
   protected number(value: string): number { return Number(value); }
@@ -83,7 +83,7 @@ export abstract class Mapper {
 	);
 
 	// Act & Assert
-	assert.throws(() => generate(ts, f.project), /needs an explicit rule: add @delegate/);
+	assert.throws(() => generate(ts, f.project), /needs an explicit rule: @map/);
 });
 
 for (const { name, converter, expected } of [
@@ -104,7 +104,7 @@ for (const { name, converter, expected } of [
 			t,
 			`/** @mapper */
 export abstract class Mapper {
-  /** @convert reading convert */
+  /** @map reading = convert(reading) */
   abstract toDto(source: { reading: string }): { reading: number };
   ${converter}
 }`,
@@ -156,7 +156,7 @@ test('compiler diagnostics block output when a handwritten converter is invalid'
 		t,
 		`/** @mapper */
 export abstract class Mapper {
-  /** @convert reading convert */
+  /** @map reading = convert(reading) */
   abstract toDto(source: { reading: string }): { reading: number };
   protected convert(value: string): number { return value; }
 }`,
@@ -164,7 +164,7 @@ export abstract class Mapper {
 
 	// Act & Assert
 	assert.throws(() => generate(ts, f.project), /not assignable to type 'number'/);
-	assert.deepEqual(readdirSync(f.dir).sort(), ['Contract.ts', 'package.json', 'tsconfig.json']);
+	assert.deepEqual(readdirSync(f.dir).sort(), ['Mapper.ts', 'package.json', 'tsconfig.json']);
 });
 
 test('does not overwrite handwritten files', (t) => {
@@ -185,44 +185,50 @@ export abstract class Mapper { abstract toDto(source: { id: string }): { id: str
 	assert.equal(readFileSync(f.source, 'utf8'), original);
 	assert.equal(readFileSync(unrelated, 'utf8'), '// handwritten\n');
 	assert.deepEqual(readdirSync(f.dir).sort(), [
-		'Contract.ts',
+		'Mapper.ts',
 		'package.json',
 		'tsconfig.json',
 		'unrelated.ts',
 	]);
 });
 
-test('named mapping arguments accept either order and whitespace around equals', async (t) => {
+test('whitespace around = and inside the call parentheses is free', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
 		`/** @mapper */
 export abstract class Mapper {
-  /** @map source = sensorName target = name */
-  abstract toDto(source: { sensorName: string }): { name: string };
+  /**
+   * @map name=sensorName
+   * @map reading   =   toNumber( reading )
+   */
+  abstract toDto(source: { sensorName: string; reading: string }): { name: string; reading: number };
+  protected toNumber(value: string): number { return Number(value); }
 }`,
 	);
 
 	// Act
 	const mapper = await execute(f);
 
-	const result = mapper.toDto({ sensorName: 'outdoor' });
-
 	// Assert
-	assert.deepEqual(result, { name: 'outdoor' });
+	assert.deepEqual(mapper.toDto({ sensorName: 'outdoor', reading: '2' }), {
+		name: 'outdoor',
+		reading: 2,
+	});
 });
 
-test('named mapping arguments reject ambiguous syntax and misspelled field references', (t) => {
+test('rejects malformed rules and misspelled field references', (t) => {
 	// Arrange
 	const f = fixture(t, '');
 	for (const [annotation, expected] of [
-		['name sensorName', /Expected @map target=/],
-		['target=name', /Expected @map target=/],
-		['target=name target=sensorName', /Expected @map target=/],
-		['target=name sorce=sensorName', /Expected @map target=/],
-		['target=name source=sensorName extra=value', /Expected @map target=/],
-		['target=Name source=sensorName', /Unknown target field 'Name'/],
-		['target=name source=sensorNAME', /source field 'sensorNAME' is missing/],
+		['name sensorName', /Expected @map target = source/],
+		['name =', /Expected @map target = source/],
+		['= sensorName', /Expected @map target = source/],
+		['name = toNumber(', /Expected @map target = source/],
+		['name = a.b.c(sensorName)', /Expected @map target = source/],
+		['target=name source=sensorName', /Expected @map target = source/],
+		['Name = sensorName', /Unknown target field 'Name'/],
+		['name = sensorNAME', /source field 'sensorNAME' is missing/],
 	] as const) {
 		writeFileSync(
 			f.source,
@@ -235,46 +241,46 @@ export abstract class Mapper {
 
 		// Act & Assert
 		assert.throws(() => generate(ts, f.project), expected, annotation);
-		assert.deepEqual(readdirSync(f.dir).sort(), ['Contract.ts', 'package.json', 'tsconfig.json']);
+		assert.deepEqual(readdirSync(f.dir).sort(), ['Mapper.ts', 'package.json', 'tsconfig.json']);
 	}
 });
 
 for (const { name, annotation, converter, expected } of [
 	{
 		name: 'missing converter method',
-		annotation: '@convert value missing',
+		annotation: '@map value = missing(value)',
 		converter: '',
-		expected: /Converter 'missing' must be/,
+		expected: /'missing' is not a method on Mapper/,
 	},
 	{
 		name: 'private converter method',
-		annotation: '@convert value convert',
+		annotation: '@map value = convert(value)',
 		converter: 'private convert(value: string): number { return Number(value); }',
-		expected: /public\/protected instance method/,
+		expected: /public or protected instance method/,
 	},
 	{
 		name: 'static converter method',
-		annotation: '@convert value convert',
+		annotation: '@map value = convert(value)',
 		converter: 'static convert(value: string): number { return Number(value); }',
 		expected: /instance method/,
 	},
 	{
 		name: 'duplicate mapping rule',
-		annotation: '@map target=value source=input\n   * @map target=value source=input',
+		annotation: '@map value = input\n   * @map value = input',
 		converter: '',
-		expected: /Duplicate @map/,
+		expected: /Duplicate rule for 'value'/,
 	},
 	{
-		name: 'duplicate converter rule',
-		annotation: '@convert value convert\n   * @convert value convert',
-		converter: '',
-		expected: /Duplicate @convert/,
+		name: 'generic converter method',
+		annotation: '@map value = convert(value)',
+		converter: 'protected convert<T>(value: T): number { return Number(value); }',
+		expected: /without type parameters/,
 	},
 	{
 		name: 'malformed converter rule',
-		annotation: '@convert value',
+		annotation: '@map value = convert(',
 		converter: '',
-		expected: /Expected @convert/,
+		expected: /Expected @map target = source/,
 	},
 ]) {
 	test(`rejects ${name} with an actionable diagnostic`, (t) => {
@@ -304,8 +310,8 @@ interface UserDto { id: string }
 /** @mapper */
 export abstract class Mapper {
   /**
-   * @convert user toUser
-   * @convert users toUsers
+   * @map user = toUser(user)
+   * @map users = toUsers(users)
    */
   abstract toDto(source: { user: UserRow; users: UserRow[] }): { user: UserDto; users: UserDto[] };
   protected toUser(user: UserRow): UserDto { return { id: user.id }; }
@@ -397,12 +403,12 @@ export abstract class Mapper { abstract toDto(source: { id: string | null }): { 
 	assert.throws(() => generate(ts, f.project), /strictNullChecks \(or strict\) must be enabled/);
 });
 
-test('reports when the selected project contains no mapper contracts', (t) => {
+test('reports when the selected project contains no mapper classes', (t) => {
 	// Arrange
 	const f = fixture(t, 'export interface User { id: string }');
 
 	// Act & Assert
-	assert.throws(() => generate(ts, f.project), /No @mapper contracts found/);
+	assert.throws(() => generate(ts, f.project), /No @mapper classes found/);
 });
 
 for (const { name, source, target, expected } of [
@@ -410,13 +416,13 @@ for (const { name, source, target, expected } of [
 		name: 'tuple fields need an explicit rule',
 		source: '{ pair: [string, number] }',
 		target: '{ pair: [string, number] }',
-		expected: /needs an explicit rule: add @delegate/,
+		expected: /needs an explicit rule: @map/,
 	},
 	{
 		name: 'Set fields need an explicit rule',
 		source: '{ tags: Set<string> }',
 		target: '{ tags: Set<string> }',
-		expected: /needs an explicit rule: add @delegate/,
+		expected: /needs an explicit rule: @map/,
 	},
 	{
 		name: 'nullable sources cannot fill non-nullable targets',
@@ -434,7 +440,7 @@ for (const { name, source, target, expected } of [
 		name: 'any source fields cannot bypass type safety',
 		source: '{ id: any }',
 		target: '{ id: string }',
-		expected: /Source 'id' has an unsupported type/,
+		expected: /Source field 'id' has an unsupported type/,
 	},
 	{
 		name: 'any target fields cannot bypass type safety',
@@ -519,7 +525,7 @@ for (const { name, imported, target } of [
 			`${imported}
 /** @mapper */
 export abstract class Mapper {
-  /** @map target=name source=label */
+  /** @map name = label */
   abstract toUser(source: { label: string }): ${target};
   isUser(value: unknown): boolean { return value instanceof ${target}; }
 }`,
@@ -590,8 +596,8 @@ for (const imported of [
 	"import type { User } from './models.js';",
 	"import { type User } from './models.js';",
 ]) {
-	test(`rejects a type-only class import: ${imported}`, (t) => {
-		// Arrange
+	test(`a class target behind a type-only import gets a generated value import: ${imported}`, async (t) => {
+		// Arrange: erased at runtime, so the generated code imports the class itself.
 		const f = fixture(
 			t,
 			`${imported}
@@ -600,10 +606,45 @@ export abstract class Mapper { abstract toUser(source: { id: string }): User; }`
 		);
 		writeFileSync(join(f.dir, 'models.ts'), 'export class User { id = ""; }');
 
-		// Act & Assert
-		assert.throws(() => generate(ts, f.project), /runtime import/);
+		// Act
+		const code = generate(ts, f.project).get(f.source);
+		const mapper = await execute(f);
+		const models = await import(pathToFileURL(join(f.dir, 'dist', 'models.js')).href);
+
+		// Assert
+		assert.match(code ?? '', /import \{ User as __mappergenTargetUser \} from "\.\/models\.js";/);
+		assert.ok(mapper.toUser({ id: '1' }) instanceof models.User);
 	});
 }
+
+test('default and namespace type-only imports of a class target are imported the same way', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`import type DefaultUser from './models.js';
+import type * as models from './models.js';
+/** @mapper */
+export abstract class Mapper {
+  abstract toDefault(source: { id: string }): DefaultUser;
+  abstract toNamespaced(source: { id: string }): models.User;
+}`,
+	);
+	writeFileSync(
+		join(f.dir, 'models.ts'),
+		'export class User { id = ""; }\nexport default class DefaultUser { id = ""; }',
+	);
+
+	// Act
+	const code = generate(ts, f.project).get(f.source) ?? '';
+	const mapper = await execute(f);
+	const models = await import(pathToFileURL(join(f.dir, 'dist', 'models.js')).href);
+
+	// Assert
+	assert.match(code, /import __mappergenTargetDefaultUser from "\.\/models\.js";/);
+	assert.match(code, /import \* as __mappergenTargetmodels from "\.\/models\.js";/);
+	assert.ok(mapper.toDefault({ id: '1' }) instanceof models.default);
+	assert.ok(mapper.toNamespaced({ id: '1' }) instanceof models.User);
+});
 
 test('ordinary JSDoc can document mapping methods without changing their behavior', async (t) => {
 	// Arrange
@@ -623,7 +664,7 @@ export abstract class Mapper {
    * @see Row
    * @remarks Only public fields are included.
    * @throws Error when conversion fails
-   * @map target=name source=sensorName
+   * @map name = sensorName
    */
   abstract toDto(source: Row): Dto;
 }`,
@@ -645,9 +686,9 @@ test('custom documentation tags are ignored alongside mapping rules', async (t) 
 export abstract class Mapper {
   /**
    * @customDocumentation owned by another tool
-   * @maps ignored because it is not a MapperGen tag
-   * @map target=name source=label
-   * @convert reading toNumber
+   * @mapping ignored because it is not a MapperGen tag
+   * @map name = label
+   * @map reading = toNumber(reading)
    */
   abstract toDto(source: { label: string; reading: string }): { name: string; reading: number };
   protected toNumber(value: string): number { return Number(value); }
@@ -872,7 +913,7 @@ test('lifts a renamed field by reading the source name', async (t) => {
 		t,
 		`/** @mapper */
 export abstract class Mapper {
-  /** @map target=name source=label */
+  /** @map name = label */
   abstract toDto(source: { label: string | null }): { name?: string };
 }`,
 	);
@@ -908,7 +949,7 @@ test('a converter overrides lifting and assigns its result as-is', async (t) => 
 		t,
 		`/** @mapper */
 export abstract class Mapper {
-  /** @convert remark toUndefined */
+  /** @map remark = toUndefined(remark) */
   abstract toDto(source: { remark: string | null }): { remark?: string };
   protected toUndefined(value: string | null): string | undefined { return value ?? undefined; }
 }`,
@@ -926,7 +967,7 @@ for (const { name, source, target, expected } of [
 		name: 'lifting does not weaken payload type checking',
 		source: '{ id: number | null }',
 		target: '{ id: string | undefined }',
-		expected: /number \| null is not assignable to string \| undefined; add @convert/,
+		expected: /number \| null is not assignable to string \| undefined; add a converter/,
 	},
 	{
 		name: 'a nullable array cannot fill a required array target',
@@ -948,7 +989,7 @@ export abstract class Mapper { abstract toDto(source: ${source}): ${target}; }`,
 	});
 }
 
-// Nested object mapping delegated to another abstract mapping method.
+// Nested object mapping by another abstract mapping method.
 const NESTED = `interface UserModel { id: string; firstName: string; secret: string }
 interface UserDto { id: string; firstName: string }`;
 
@@ -964,7 +1005,7 @@ for (const exactOptionalPropertyTypes of [false, true]) {
 			`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { id: string; assignee: UserModel | null }): { id: string; assignee?: UserDto };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
@@ -989,7 +1030,7 @@ export abstract class Mapper {
 			`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel | null }): { assignee: UserDto | undefined };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
@@ -1013,7 +1054,7 @@ export abstract class Mapper {
 			`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel | null }): { assignee: UserDto | null };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
@@ -1037,7 +1078,7 @@ export abstract class Mapper {
 			`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee?: UserModel }): { assignee?: UserDto };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
@@ -1063,7 +1104,7 @@ export class Nested { id!: string; firstName!: string }
 export class Out { assignee?: Nested = undefined; }
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel | null }): Out;
   abstract toAssignee(source: UserModel): Nested;
 }`,
@@ -1090,7 +1131,7 @@ export abstract class Mapper {
 			t,
 			`/** @mapper */
 export abstract class Mapper {
-  /** @convert note upper */
+  /** @map note = upper(note) */
   abstract toDto(source: { note?: string }): { note: string };
   protected upper(value: string): string { return value.toUpperCase(); }
 }`,
@@ -1106,14 +1147,14 @@ export abstract class Mapper {
 	});
 }
 
-test('a delegated nested mapping still requires a source for every nested target field', (t) => {
+test('a nested mapping still requires a source for every nested target field', (t) => {
 	// Arrange
 	const f = fixture(
 		t,
 		`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel | null }): { assignee?: { id: string; email: string } };
   abstract toAssignee(source: UserModel): { id: string; email: string };
 }`,
@@ -1123,14 +1164,14 @@ export abstract class Mapper {
 	assert.throws(() => generate(ts, f.project), /Unmapped target 'email'/);
 });
 
-test('delegation produces a new nested object rather than sharing the source', async (t) => {
+test('a nested mapping produces a new nested object rather than sharing the source', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
 		`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
@@ -1146,7 +1187,7 @@ export abstract class Mapper {
 	assert.notEqual(result.assignee, assignee);
 });
 
-test('a delegate may be declared before its caller', async (t) => {
+test('a mapping method may be declared before its caller', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
@@ -1154,7 +1195,7 @@ test('a delegate may be declared before its caller', async (t) => {
 /** @mapper */
 export abstract class Mapper {
   abstract toAssignee(source: UserModel): UserDto;
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
 }`,
 	);
@@ -1168,7 +1209,7 @@ export abstract class Mapper {
 	});
 });
 
-test('a renamed field can be delegated, and one delegate can serve several fields', async (t) => {
+test('a renamed field can be mapped by a method, and one method can serve several fields', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
@@ -1176,9 +1217,8 @@ test('a renamed field can be delegated, and one delegate can serve several field
 /** @mapper */
 export abstract class Mapper {
   /**
-   * @map target=owner source=assignee
-   * @delegate owner toUser
-   * @delegate reviewer toUser
+   * @map owner = toUser(assignee)
+   * @map reviewer = toUser(reviewer)
    */
   abstract toOutput(source: { assignee: UserModel; reviewer: UserModel }): { owner: UserDto; reviewer: UserDto };
   abstract toUser(source: UserModel): UserDto;
@@ -1199,7 +1239,7 @@ export abstract class Mapper {
 	});
 });
 
-test('a mapping method can delegate to itself for recursive structures', async (t) => {
+test('a mapping method can call itself for recursive structures', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
@@ -1207,7 +1247,7 @@ test('a mapping method can delegate to itself for recursive structures', async (
 interface NodeDto { id: string; parent?: NodeDto }
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate parent toNode */
+  /** @map parent = toNode(parent) */
   abstract toNode(source: Node): NodeDto;
 }`,
 	);
@@ -1220,7 +1260,7 @@ export abstract class Mapper {
 	assert.deepEqual(result, { id: 'child', parent: { id: 'root' } });
 });
 
-test('two mapping methods can delegate to each other', async (t) => {
+test('two mapping methods can call each other', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
@@ -1230,9 +1270,9 @@ interface ADto { id: string; b?: BDto }
 interface BDto { name: string; a?: ADto }
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate b toB */
+  /** @map b = toB(b) */
   abstract toA(source: A): ADto;
-  /** @delegate a toA */
+  /** @map a = toA(a) */
   abstract toB(source: B): BDto;
 }`,
 	);
@@ -1252,7 +1292,7 @@ test('a handwritten converter can map an array through a generated mapping metho
 		`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @convert users toUsers */
+  /** @map users = toUsers(users) */
   abstract toOutput(source: { users: UserModel[] }): { users: UserDto[] };
   abstract toUser(source: UserModel): UserDto;
   protected toUsers(users: UserModel[]): UserDto[] { return users.map((user) => this.toUser(user)); }
@@ -1274,7 +1314,7 @@ test('an overloaded converter still resolves to its implementation', async (t) =
 		t,
 		`/** @mapper */
 export abstract class Mapper {
-  /** @convert reading convert */
+  /** @map reading = convert(reading) */
   abstract toDto(source: { reading: string }): { reading: number };
   protected convert(value: string): number;
   protected convert(value: number): number;
@@ -1291,39 +1331,39 @@ export abstract class Mapper {
 
 for (const { name, contract, expected } of [
 	{
-		name: 'rejects @delegate pointing at a concrete method',
+		name: 'rejects the removed @delegate tag with a migration hint',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
   /** @delegate assignee toAssignee */
   abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
-  protected toAssignee(value: UserModel): UserDto { return { id: value.id, firstName: value.firstName }; }
-}`,
-		expected: /Delegate 'toAssignee' is a concrete method; use @convert/,
-	},
-	{
-		name: 'rejects @convert pointing at an abstract mapping method',
-		contract: `${NESTED}
-/** @mapper */
-export abstract class Mapper {
-  /** @convert assignee toAssignee */
-  abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
-		expected: /Converter 'toAssignee' is an abstract mapping method; use @delegate/,
+		expected: /@delegate was replaced by @map: write @map target = mappingMethod\(source\)/,
 	},
 	{
-		name: 'rejects @delegate naming a method that does not exist',
+		name: 'rejects the removed @convert tag with a migration hint',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee missing */
+  /** @convert assignee other */
   abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
+  protected other(value: UserModel): UserDto { return { id: value.id, firstName: value.firstName }; }
 }`,
-		expected: /Delegate 'missing' must be an abstract mapping method on the same contract/,
+		expected: /@convert was replaced by @map: write @map target = converter\(source\)/,
 	},
 	{
-		name: 'rejects @delegate naming a method on another contract',
+		name: 'rejects a rule naming a method that does not exist',
+		contract: `${NESTED}
+/** @mapper */
+export abstract class Mapper {
+  /** @map assignee = missing(assignee) */
+  abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
+}`,
+		expected: /'missing' is not a method on Mapper/,
+	},
+	{
+		name: 'rejects an unqualified rule naming a method on another mapper',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Other {
@@ -1331,92 +1371,92 @@ export abstract class Other {
 }
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
 }`,
-		expected: /Delegate 'toAssignee' must be an abstract mapping method on the same contract/,
+		expected: /'toAssignee' is not a method on Mapper/,
 	},
 	{
-		name: 'rejects a protected delegate',
+		name: 'rejects a protected mapping method',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
   protected abstract toAssignee(source: UserModel): UserDto;
 }`,
-		expected: /must be a public abstract mapping method/,
+		expected: /Mapping method 'toAssignee' must be public/,
 	},
 	{
-		name: 'rejects a delegate that cannot accept the field',
+		name: 'rejects a mapping method that cannot accept the field',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: { other: string } }): { assignee: UserDto };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
-		expected: /Delegate 'toAssignee' cannot accept field 'assignee'/,
+		expected: /Mapping method 'toAssignee' cannot accept field 'assignee'/,
 	},
 	{
-		name: 'rejects a delegate that cannot produce the target',
+		name: 'rejects a mapping method that cannot produce the target',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel }): { assignee: { other: string } };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
-		expected: /Delegate 'toAssignee' cannot produce target 'assignee'/,
+		expected: /Mapping method 'toAssignee' cannot produce target 'assignee'/,
 	},
 	{
-		name: 'rejects a nullable delegated field when the target has no room for absence',
+		name: 'rejects a nullable nested field when the target has no room for absence',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee toAssignee */
+  /** @map assignee = toAssignee(assignee) */
   abstract toOutput(source: { assignee: UserModel | null }): { assignee: UserDto };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
 		expected: /'toAssignee' cannot receive UserModel \| null; make the target optional/,
 	},
 	{
-		name: 'rejects an array field delegated to a method that fits neither the array nor its elements',
+		name: 'rejects an array field mapped by a method that fits neither the array nor its elements',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate users toUser */
+  /** @map users = toUser(users) */
   abstract toOutput(source: { users: UserModel[] }): { users: UserDto[] };
   abstract toUser(source: { other: string }): UserDto;
 }`,
 		expected:
-			/Delegate 'toUser' cannot accept field 'users' \(UserModel\[\]\) or its elements \(UserModel\)/,
+			/Mapping method 'toUser' cannot accept field 'users' \(UserModel\[\]\) or its elements \(UserModel\)/,
 	},
 	{
-		name: 'rejects a field carrying both @convert and @delegate',
+		name: 'rejects two rules for one field',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
   /**
-   * @delegate assignee toAssignee
-   * @convert assignee other
+   * @map assignee = toAssignee(assignee)
+   * @map assignee = other(assignee)
    */
   abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
   abstract toAssignee(source: UserModel): UserDto;
   protected other(value: UserModel): UserDto { return { id: value.id, firstName: value.firstName }; }
 }`,
-		expected: /Field 'assignee' cannot have both @convert and @delegate/,
+		expected: /Duplicate rule for 'assignee'/,
 	},
 	{
-		name: 'rejects @delegate with a malformed argument list',
+		name: 'rejects the whole result as the target of an object mapping method',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate assignee */
+  /** @map . = assignee(.) */
   abstract toOutput(source: { assignee: UserModel }): { assignee: UserDto };
   abstract toAssignee(source: UserModel): UserDto;
 }`,
-		expected: /Expected @delegate targetField mappingMethod/,
+		expected: /'\.' names the whole result; on an object mapping method, name a target field/,
 	},
 ]) {
 	test(name, (t) => {
@@ -1428,7 +1468,7 @@ export abstract class Mapper {
 	});
 }
 
-// Delegating to a mapping method on another contract, qualified as Contract.method.
+// Calling a mapping method on another mapper, qualified as Mapper.method.
 // The generator only typechecks transformed modules, so anything a consumer's own tsc
 // reports about the sources they wrote — an unused import, say — needs its own program.
 function handwrittenErrors(f: { dir: string; project: string }): string[] {
@@ -1443,25 +1483,25 @@ function handwrittenErrors(f: { dir: string; project: string }): string[] {
 		.map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`);
 }
 
-const USER_CONTRACT = `export interface UserModel { id: string; firstName: string; secret: string }
+const USER_MAPPER = `export interface UserModel { id: string; firstName: string; secret: string }
 export class UserPublicModel { id!: string; firstName!: string }
 /** @mapper */
 export abstract class UserMapping {
   abstract toUser(source: UserModel): UserPublicModel;
 }`;
 
-test('delegates to a contract in another file that stays usable on its own', async (t) => {
-	// Arrange: the contract is imported and used in code, so nothing is injected.
-	const f = contracts(
+test('calls a mapper in another file that stays usable on its own', async (t) => {
+	// Arrange: the mapper is imported and used in code, so nothing is injected.
+	const f = mappers(
 		t,
 		{
-			'User.ts': USER_CONTRACT,
+			'User.ts': USER_MAPPER,
 			'Sensor.ts': `import { getMapper } from 'mappergen';
 import { UserMapping, type UserModel, UserPublicModel } from './User.js';
 export class SensorDto { id!: string; owner?: UserPublicModel }
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner UserMapping.toUser */
+  /** @map owner = UserMapping.toUser(owner) */
   abstract toDto(source: { id: string; owner: UserModel | null }): SensorDto;
 }
 export const sensors = getMapper(SensorMapping);
@@ -1491,21 +1531,21 @@ export { UserPublicModel };`,
 	assert.deepEqual({ ...module.users.toUser(owner) }, { id: 'u1', firstName: 'Ada' });
 });
 
-test('delegates to another contract declared in the same file', async (t) => {
+test('calls another mapper declared in the same file', async (t) => {
 	// Arrange
-	const f = contracts(t, {
-		'Contract.ts': `import { getMapper } from 'mappergen';
-${USER_CONTRACT}
+	const f = mappers(t, {
+		'Mapper.ts': `import { getMapper } from 'mappergen';
+${USER_MAPPER}
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner UserMapping.toUser */
+  /** @map owner = UserMapping.toUser(owner) */
   abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
 }
 export const sensors = getMapper(SensorMapping);`,
 	});
 
 	// Act
-	const module = await executeFile(f, 'Contract.js');
+	const module = await executeFile(f, 'Mapper.js');
 	const result = module.sensors.toDto({
 		owner: { id: 'u1', firstName: 'Ada', secret: 'hidden' },
 	});
@@ -1514,22 +1554,22 @@ export const sensors = getMapper(SensorMapping);`,
 	assert.deepEqual({ ...result.owner }, { id: 'u1', firstName: 'Ada' });
 });
 
-test('a qualifier naming the contract itself resolves to this', async (t) => {
+test('a qualifier naming the mapper itself resolves to this', async (t) => {
 	// Arrange
-	const f = contracts(t, {
-		'Contract.ts': `import { getMapper } from 'mappergen';
+	const f = mappers(t, {
+		'Mapper.ts': `import { getMapper } from 'mappergen';
 interface Node { id: string; parent: Node | null }
 interface NodeDto { id: string; parent?: NodeDto }
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate parent Mapper.toNode */
+  /** @map parent = Mapper.toNode(parent) */
   abstract toNode(source: Node): NodeDto;
 }
 export const mapper = getMapper(Mapper);`,
 	});
 
 	// Act
-	const module = await executeFile(f, 'Contract.js');
+	const module = await executeFile(f, 'Mapper.js');
 
 	// Assert
 	assert.deepEqual(module.mapper.toNode({ id: 'child', parent: { id: 'root', parent: null } }), {
@@ -1538,9 +1578,9 @@ export const mapper = getMapper(Mapper);`,
 	});
 });
 
-test('a cross-contract delegate still requires a source for every nested target field', (t) => {
+test('a call into another mapper still requires a source for every nested target field', (t) => {
 	// Arrange
-	const f = contracts(t, {
+	const f = mappers(t, {
 		'User.ts': `export interface UserModel { id: string; firstName: string }
 export class UserPublicModel { id!: string; firstName!: string; email!: string }
 /** @mapper */
@@ -1550,7 +1590,7 @@ export abstract class UserMapping {
 		'Sensor.ts': `import { UserMapping, type UserModel, UserPublicModel } from './User.js';
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner UserMapping.toUser */
+  /** @map owner = UserMapping.toUser(owner) */
   abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
 }`,
 	});
@@ -1561,30 +1601,30 @@ export abstract class SensorMapping {
 
 for (const { name, files, expected } of [
 	{
-		name: 'rejects a qualifier that is not a mapper contract',
+		name: 'rejects a qualifier that is not a mapper',
 		files: {
-			'Contract.ts': `class Helper { static x = 1 }
+			'Mapper.ts': `class Helper { static x = 1 }
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate owner Helper.toUser */
+  /** @map owner = Helper.toUser(owner) */
   abstract toDto(source: { owner: { id: string } }): { owner: { id: string } };
 }`,
 		},
-		expected: /'Helper' must be an @mapper contract in scope/,
+		expected: /'Helper' must be a @mapper class in scope/,
 	},
 	{
 		name: 'rejects an unknown qualifier',
 		files: {
-			'Contract.ts': `/** @mapper */
+			'Mapper.ts': `/** @mapper */
 export abstract class Mapper {
-  /** @delegate owner Missing.toUser */
+  /** @map owner = Missing.toUser(owner) */
   abstract toDto(source: { owner: { id: string } }): { owner: { id: string } };
 }`,
 		},
-		expected: /'Missing' must be an @mapper contract in scope or in the mapping project/,
+		expected: /'Missing' must be a @mapper class in scope or in the mapping project/,
 	},
 	{
-		name: 'rejects a contract name that two files in the project share',
+		name: 'rejects a mapper name that two files in the project share',
 		files: {
 			'First.ts': `/** @mapper */
 export abstract class UserMapping {
@@ -1596,53 +1636,53 @@ export abstract class UserMapping {
 }`,
 			'Sensor.ts': `/** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner UserMapping.toUser */
+  /** @map owner = UserMapping.toUser(owner) */
   abstract toDto(source: { owner: { id: string } }): { owner: { id: string } };
 }`,
 		},
-		expected: /'UserMapping' names more than one @mapper contract in the project/,
+		expected: /'UserMapping' names more than one @mapper class in the project/,
 	},
 	{
-		name: 'rejects a delegate contract outside the mapping project',
+		name: 'rejects a mapper outside the mapping project',
 		files: {
-			'lib/User.ts': USER_CONTRACT,
+			'lib/User.ts': USER_MAPPER,
 			'Sensor.ts': `import { UserMapping, type UserModel, UserPublicModel } from './lib/User.js';
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner UserMapping.toUser */
+  /** @map owner = UserMapping.toUser(owner) */
   abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
 }`,
 		},
 		expected: /'UserMapping' is not part of the mapping project, so it is never generated/,
 	},
 	{
-		name: 'rejects a method missing from the named contract',
+		name: 'rejects a method missing from the named mapper',
 		files: {
-			'Contract.ts': `${USER_CONTRACT}
+			'Mapper.ts': `${USER_MAPPER}
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner UserMapping.missing */
+  /** @map owner = UserMapping.missing(owner) */
   abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
 }`,
 		},
-		expected: /Delegate 'UserMapping.missing' must be an abstract mapping method on 'UserMapping'/,
+		expected: /'UserMapping.missing' is not a mapping method on 'UserMapping'/,
 	},
 	{
-		name: 'rejects a delegate name with too many qualifiers',
+		name: 'rejects a method name with too many qualifiers',
 		files: {
-			'Contract.ts': `${USER_CONTRACT}
+			'Mapper.ts': `${USER_MAPPER}
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner a.b.c */
+  /** @map owner = a.b.c(owner) */
   abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
 }`,
 		},
-		expected: /must name a mapping method, optionally qualified as Contract\.method/,
+		expected: /Expected @map target = source/,
 	},
 ]) {
 	test(name, (t) => {
 		// Arrange
-		const f = contracts(t, files);
+		const f = mappers(t, files);
 
 		// Act & Assert
 		assert.throws(() => generate(ts, f.project), expected);
@@ -1651,19 +1691,19 @@ export abstract class SensorMapping {
 
 const OWNER = { id: 'u1', firstName: 'Ada', secret: 'hidden' };
 
-test('a delegated contract needs no import, so the handwritten source survives noUnusedLocals', async (t) => {
-	// Arrange: only the models are imported; the contract is named by the rule alone.
-	const f = contracts(
+test('a named mapper needs no import, so the handwritten source survives noUnusedLocals', async (t) => {
+	// Arrange: only the models are imported; the mapper is named by the rule alone.
+	const f = mappers(
 		t,
 		{
-			'User.ts': USER_CONTRACT,
+			'User.ts': USER_MAPPER,
 			'Sensor.ts': `import { getMapper } from 'mappergen';
 import type { UserModel, UserPublicModel } from './User.js';
 /** @mapper */
 export abstract class SensorMapping {
   /**
-   * @delegate owner UserMapping.toUser
-   * @delegate reviewer UserMapping.toUser
+   * @map owner = UserMapping.toUser(owner)
+   * @map reviewer = UserMapping.toUser(reviewer)
    */
   abstract toDto(source: { owner: UserModel; reviewer: UserModel }): { owner: UserPublicModel; reviewer: UserPublicModel };
 }
@@ -1672,7 +1712,7 @@ export const sensors = getMapper(SensorMapping);`,
 		{ noUnusedLocals: true },
 	);
 
-	// Act: two fields share one contract, so the file receives a single import of it.
+	// Act: two fields share one mapper, so the file receives a single import of it.
 	const module = await executeFile(f, 'Sensor.js');
 
 	// Assert
@@ -1682,17 +1722,17 @@ export const sensors = getMapper(SensorMapping);`,
 	assert.deepEqual({ ...result.reviewer }, { id: 'u1', firstName: 'Ada' });
 });
 
-test('a type-only import of the delegate contract is enough', async (t) => {
-	// Arrange: erased at runtime, so the generated code must import the contract itself.
-	const f = contracts(
+test('a type-only import of the named mapper is enough', async (t) => {
+	// Arrange: erased at runtime, so the generated code must import the mapper itself.
+	const f = mappers(
 		t,
 		{
-			'User.ts': USER_CONTRACT,
+			'User.ts': USER_MAPPER,
 			'Sensor.ts': `import { getMapper } from 'mappergen';
 import type { UserMapping, UserModel, UserPublicModel } from './User.js';
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner UserMapping.toUser */
+  /** @map owner = UserMapping.toUser(owner) */
   abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
 }
 export const sensors = getMapper(SensorMapping);
@@ -1712,9 +1752,9 @@ export type Contract = UserMapping;`,
 	);
 });
 
-test('two contracts sharing a class name are delegated to separately', async (t) => {
-	// Arrange: identical shapes, so only the instance proves which contract ran.
-	const f = contracts(
+test('two mappers sharing a class name are called separately', async (t) => {
+	// Arrange: identical shapes, so only the instance proves which mapper ran.
+	const f = mappers(
 		t,
 		{
 			'a/User.ts': `export class AlphaUser { id!: string }
@@ -1733,8 +1773,8 @@ import type { UserMapping as Beta, BetaUser } from './b/User.js';
 /** @mapper */
 export abstract class SensorMapping {
   /**
-   * @delegate owner Alpha.toUser
-   * @delegate reviewer Beta.toUser
+   * @map owner = Alpha.toUser(owner)
+   * @map reviewer = Beta.toUser(reviewer)
    */
   abstract toDto(source: { owner: { id: string }; reviewer: { id: string } }): { owner: AlphaUser; reviewer: BetaUser };
 }
@@ -1755,17 +1795,17 @@ export const sensors = getMapper(SensorMapping);`,
 	assert.ok(result.reviewer instanceof beta.BetaUser);
 });
 
-test('a renamed type-only import is delegated under the name the contract exports', async (t) => {
+test('a renamed type-only import is called under the name the mapper exports', async (t) => {
 	// Arrange
-	const f = contracts(
+	const f = mappers(
 		t,
 		{
-			'User.ts': USER_CONTRACT,
+			'User.ts': USER_MAPPER,
 			'Sensor.ts': `import { getMapper } from 'mappergen';
 import type { UserMapping as Users, UserModel, UserPublicModel } from './User.js';
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner Users.toUser */
+  /** @map owner = Users.toUser(owner) */
   abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
 }
 export const sensors = getMapper(SensorMapping);
@@ -1785,23 +1825,23 @@ export type Contract = Users;`,
 	);
 });
 
-test('a delegated contract is reached from a file that imports nothing from it', async (t) => {
+test('a named mapper is reached from a file that imports nothing from it', async (t) => {
 	// Arrange: no shared import to borrow a specifier from, including across directories.
-	const f = contracts(
+	const f = mappers(
 		t,
 		{
-			'User.ts': USER_CONTRACT,
+			'User.ts': USER_MAPPER,
 			'Sensor.ts': `import { getMapper } from 'mappergen';
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate owner UserMapping.toUser */
+  /** @map owner = UserMapping.toUser(owner) */
   abstract toDto(source: { owner: { id: string; firstName: string; secret: string } }): { owner: { id: string; firstName: string } };
 }
 export const sensors = getMapper(SensorMapping);`,
 			'nested/Deep.ts': `import { getMapper } from 'mappergen';
 /** @mapper */
 export abstract class DeepMapping {
-  /** @delegate owner UserMapping.toUser */
+  /** @map owner = UserMapping.toUser(owner) */
   abstract toDto(source: { owner: { id: string; firstName: string; secret: string } }): { owner: { id: string; firstName: string } };
 }
 export const deep = getMapper(DeepMapping);`,
@@ -2006,14 +2046,14 @@ export abstract class Mapper {
 	});
 }
 
-test('delegates an array field element-wise to an element mapping method', async (t) => {
+test('maps an array field element-wise with an element mapping method', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
 		`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate users toUser */
+  /** @map users = toUser(users) */
   abstract toOutput(source: { users: UserModel[] }): { users: UserDto[] };
   abstract toUser(source: UserModel): UserDto;
 }`,
@@ -2029,16 +2069,16 @@ export abstract class Mapper {
 	assert.notEqual(result.users[0], user);
 });
 
-test('delegates an array field whole to a list mapping method', async (t) => {
+test('maps an array field whole with a list mapping method', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
 		`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate users toUsers */
+  /** @map users = toUsers(users) */
   abstract toOutput(source: { users: UserModel[] }): { users: UserDto[] };
-  /** @delegate toUser */
+  /** @map . = toUser(.) */
   abstract toUsers(source: UserModel[]): UserDto[];
   abstract toUser(source: UserModel): UserDto;
 }`,
@@ -2053,14 +2093,14 @@ export abstract class Mapper {
 	});
 });
 
-test('delegates a nullable array field element-wise and omits it when empty', async (t) => {
+test('maps a nullable array field element-wise and omits it when empty', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
 		`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate users toUser */
+  /** @map users = toUser(users) */
   abstract toOutput(source: { users: UserModel[] | null }): { users?: UserDto[] };
   abstract toUser(source: UserModel): UserDto;
 }`,
@@ -2076,14 +2116,14 @@ export abstract class Mapper {
 	assert.deepEqual(Object.hasOwn(mapper.toOutput({ users: null }), 'users'), false);
 });
 
-test('bridges a nullable element to a nullable target element when delegating', async (t) => {
+test('bridges a nullable element to a nullable target element when mapping elements', async (t) => {
 	// Arrange
 	const f = fixture(
 		t,
 		`${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate users toUser */
+  /** @map users = toUser(users) */
   abstract toOutput(source: { users: (UserModel | null)[] }): { users: (UserDto | null)[] };
   abstract toUser(source: UserModel): UserDto;
 }`,
@@ -2109,7 +2149,7 @@ test('generates a list mapping method from an element mapping method', async (t)
 /** @mapper */
 export abstract class Mapper {
   abstract toDto(source: UserModel): UserDto;
-  /** @delegate toDto */
+  /** @map . = toDto(.) */
   abstract toDtos(source: UserModel[]): UserDto[];
 }`,
 	);
@@ -2132,7 +2172,7 @@ test('generates a list mapping method over a readonly source', async (t) => {
 /** @mapper */
 export abstract class Mapper {
   abstract toDto(source: UserModel): UserDto;
-  /** @delegate toDto */
+  /** @map . = toDto(.) */
   abstract toDtos(source: readonly UserModel[]): UserDto[];
 }`,
 	);
@@ -2172,7 +2212,7 @@ for (const { name, contract, expected } of [
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate toDto */
+  /** @map . = toDto(.) */
   abstract toDtos(source: UserModel[]): UserDto;
   abstract toDto(source: UserModel): UserDto;
 }`,
@@ -2183,7 +2223,7 @@ export abstract class Mapper {
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate toDto */
+  /** @map . = toDto(.) */
   abstract toDtos(source: UserModel): UserDto[];
   abstract toDto(source: UserModel): UserDto;
 }`,
@@ -2194,74 +2234,74 @@ export abstract class Mapper {
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate toDto */
+  /** @map . = toDto(.) */
   abstract toDtos(source: UserModel[] | null): UserDto[];
   abstract toDto(source: UserModel): UserDto;
 }`,
 		expected: /must have an array source and an array target/,
 	},
 	{
-		name: 'rejects @map on a list mapping method',
+		name: 'rejects a field rule beside the element rule on a list mapping method',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
   /**
-   * @delegate toDto
-   * @map target=id source=other
+   * @map . = toDto(.)
+   * @map id = other
    */
   abstract toDtos(source: UserModel[]): UserDto[];
   abstract toDto(source: UserModel): UserDto;
 }`,
-		expected: /@map is not supported on a list mapping method/,
+		expected: /A list mapping method maps elements, not fields/,
 	},
 	{
-		name: 'rejects @convert on a list mapping method',
+		name: 'rejects a list converter that cannot accept the list',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @convert users toUsers */
+  /** @map . = toUsers(.) */
   abstract toDtos(source: UserModel[]): UserDto[];
-  protected toUsers(users: UserModel[]): UserDto[] { return users.map((u) => ({ id: u.id, firstName: u.firstName })); }
+  protected toUsers(users: string[]): UserDto[] { return users.map((id) => ({ id, firstName: id })); }
 }`,
-		expected: /@convert is not supported on a list mapping method/,
+		expected: /Converter 'toUsers' cannot accept the source \(UserModel\[\]\)/,
 	},
 	{
-		name: 'rejects a field-qualified delegate on a list mapping method',
+		name: 'rejects a field rule on a list mapping method',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate users toDto */
+  /** @map users = toDto(users) */
   abstract toDtos(source: UserModel[]): UserDto[];
   abstract toDto(source: UserModel): UserDto;
 }`,
-		expected: /@delegate on a list mapping method names only the element mapping method/,
+		expected: /A list mapping method maps elements, not fields/,
 	},
 	{
-		name: 'rejects a list mapping method of objects without a delegate',
+		name: 'rejects a list mapping method of objects without a rule',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
   abstract toDtos(source: UserModel[]): UserDto[];
 }`,
-		expected: /Elements need an explicit rule: add @delegate/,
+		expected: /Elements need an explicit rule: add @map \. = mappingMethod\(\.\)/,
 	},
 	{
-		name: 'rejects a list delegate that cannot produce the target elements',
+		name: 'rejects an element mapping method that cannot produce the target elements',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate toOther */
+  /** @map . = toOther(.) */
   abstract toDtos(source: UserModel[]): UserDto[];
   abstract toOther(source: UserModel): { id: string };
 }`,
-		expected: /Delegate 'toOther' cannot produce elements of target/,
+		expected: /Mapping method 'toOther' cannot produce elements of target/,
 	},
 	{
 		name: 'rejects a nullable element that the target elements cannot hold',
 		contract: `${NESTED}
 /** @mapper */
 export abstract class Mapper {
-  /** @delegate users toUser */
+  /** @map users = toUser(users) */
   abstract toOutput(source: { users: (UserModel | null)[] }): { users: UserDto[] };
   abstract toUser(source: UserModel): UserDto;
 }`,
@@ -2273,7 +2313,7 @@ export abstract class Mapper {
 export abstract class Mapper {
   abstract toDto(source: { items: (string | null)[] }): { items: string[] };
 }`,
-		expected: /needs an explicit rule: add @delegate/,
+		expected: /needs an explicit rule: @map/,
 	},
 	{
 		name: 'rejects a tuple as the whole source',
@@ -2293,16 +2333,16 @@ export abstract class Mapper {
 	});
 }
 
-test('a list mapping method delegates to a contract in another file', async (t) => {
+test('a list mapping method calls a mapper in another file', async (t) => {
 	// Arrange
-	const f = contracts(t, {
-		'User.ts': USER_CONTRACT,
+	const f = mappers(t, {
+		'User.ts': USER_MAPPER,
 		'Sensor.ts': `import { getMapper } from 'mappergen';
 import type { UserModel } from './User.js';
 import { UserPublicModel } from './User.js';
 /** @mapper */
 export abstract class SensorMapping {
-  /** @delegate UserMapping.toUser */
+  /** @map . = UserMapping.toUser(.) */
   abstract toUsers(source: UserModel[]): UserPublicModel[];
 }
 export const sensors = getMapper(SensorMapping);`,
@@ -2327,7 +2367,7 @@ for (const { name, contract, expected } of [
 export abstract class Mapper {
   abstract toOutput(source: { users: UserModel[] }): { users: UserDto[] };
 }`,
-		expected: /Field 'users' needs an explicit rule: add @delegate/,
+		expected: /Field 'users' needs an explicit rule: @map/,
 	},
 	{
 		name: 'rejects a nested array field of objects without a rule',
@@ -2336,7 +2376,7 @@ export abstract class Mapper {
 export abstract class Mapper {
   abstract toOutput(source: { groups: UserModel[][] }): { groups: UserDto[][] };
 }`,
-		expected: /Field 'groups' needs an explicit rule: add @delegate/,
+		expected: /Field 'groups' needs an explicit rule: @map/,
 	},
 	{
 		name: 'rejects array elements whose payloads differ',
@@ -2344,7 +2384,7 @@ export abstract class Mapper {
 export abstract class Mapper {
   abstract toDto(source: { items: (number | null)[] }): { items: (string | undefined)[] };
 }`,
-		expected: /Field 'items' needs an explicit rule: add @delegate/,
+		expected: /Field 'items' needs an explicit rule: @map/,
 	},
 ]) {
 	test(name, (t) => {
@@ -2381,5 +2421,250 @@ export abstract class Empty {}`,
 			assert.equal(reported.length, 4);
 			return true;
 		},
+	);
+});
+
+// The generator decides what a named method is: abstract ones are generated mapping
+// methods, concrete ones are converters. `.` is the whole value on either side.
+test('a concrete method named in a rule is a converter and an abstract one a mapping method', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${NESTED}
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map assignee = toAssignee(assignee)
+   * @map reviewer = pick(reviewer)
+   */
+  abstract toOutput(source: { assignee: UserModel; reviewer: UserModel }): { assignee: UserDto; reviewer: string };
+  abstract toAssignee(source: UserModel): UserDto;
+  protected pick(value: UserModel): string { return value.firstName; }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+	const result = mapper.toOutput({
+		assignee: { id: '1', firstName: 'Ada', secret: 'x' },
+		reviewer: { id: '2', firstName: 'Alan', secret: 'y' },
+	});
+
+	// Assert
+	assert.deepEqual(result, { assignee: { id: '1', firstName: 'Ada' }, reviewer: 'Alan' });
+});
+
+test('a converter or mapping method may take the whole source', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Row { first: string; last: string; id: string }
+interface OwnerDto { id: string; name: string }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @map fullName = join(.)
+   * @map owner = toOwner(.)
+   */
+  abstract toDto(source: Row): { id: string; fullName: string; owner: OwnerDto };
+  /** @map name = join(.) */
+  abstract toOwner(source: Row): OwnerDto;
+  protected join(row: Row): string { return row.first + ' ' + row.last; }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ first: 'Ada', last: 'Lovelace', id: '1' }), {
+		id: '1',
+		fullName: 'Ada Lovelace',
+		owner: { id: '1', name: 'Ada Lovelace' },
+	});
+});
+
+test('a list converter taking the whole list is called once', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${NESTED}
+/** @mapper */
+export abstract class Mapper {
+  /** @map . = pickNames(.) */
+  abstract toNames(source: UserModel[]): string[];
+  protected pickNames(users: UserModel[]): string[] { return users.map((u) => u.firstName); }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toNames([{ id: '1', firstName: 'Ada', secret: 'x' }]), ['Ada']);
+});
+
+test('@ignore leaves an optional target out and keeps a class default', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`export class Dto { id!: string; note?: string; status = 'new'; flags: string[] | undefined; }
+/** @mapper */
+export abstract class Mapper {
+  /**
+   * @ignore note
+   * @ignore status
+   * @ignore flags
+   */
+  abstract toDto(source: { id: string }): Dto;
+  /** @ignore note */
+  abstract toPlain(source: { id: string }): { id: string; note?: string };
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+	const dto = mapper.toDto({ id: '1' });
+
+	// Assert
+	assert.equal(dto.id, '1');
+	assert.equal(dto.note, undefined);
+	assert.equal(dto.status, 'new');
+	assert.deepEqual(mapper.toPlain({ id: '1' }), { id: '1' });
+});
+
+for (const { name, mapper, expected } of [
+	{
+		name: 'rejects @ignore on a required target without a default',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @ignore name */
+  abstract toDto(source: { id: string }): { id: string; name: string };
+}`,
+		expected: /Target 'name' cannot be ignored: it is required and has no default/,
+	},
+	{
+		name: 'rejects @ignore of an unknown target',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @ignore nam */
+  abstract toDto(source: { id: string }): { id: string; name?: string };
+}`,
+		expected: /Unknown target field 'nam'/,
+	},
+	{
+		name: 'rejects a malformed @ignore',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @ignore name = id */
+  abstract toDto(source: { id: string }): { id: string; name?: string };
+}`,
+		expected: /Expected @ignore target/,
+	},
+	{
+		name: 'rejects @ignore on a list mapping method',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @ignore name */
+  abstract toDtos(source: string[]): string[];
+}`,
+		expected: /A list mapping method maps elements, not fields/,
+	},
+	{
+		name: 'suggests @map for a misspelled tag',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @maps name = label */
+  abstract toDto(source: { label: string }): { name: string };
+}`,
+		expected: /Unknown tag '@maps'\. Did you mean '@map'\?/,
+	},
+	{
+		name: 'suggests @ignore for a misspelled tag',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @ignor name */
+  abstract toDto(source: { id: string }): { id: string; name?: string };
+}`,
+		expected: /Unknown tag '@ignor'\. Did you mean '@ignore'\?/,
+	},
+	{
+		name: 'suggests @mapper for a misspelled class tag',
+		mapper: `/** @mappr */
+export abstract class Mapper {
+  abstract toDto(source: { id: string }): { id: string };
+}`,
+		expected: /Unknown tag '@mappr'\. Did you mean '@mapper'\?/,
+	},
+	{
+		name: 'reserves @inverse',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: { id: string }): { id: string };
+  /** @inverse toDto */
+  abstract toRow(source: { id: string }): { id: string };
+}`,
+		expected: /@inverse is reserved for inverse mappings and not supported yet/,
+	},
+	{
+		name: 'rejects nested source paths for now',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map name = owner.name */
+  abstract toDto(source: { owner: { name: string } }): { name: string };
+}`,
+		expected: /Nested source paths such as 'owner\.name' are not supported yet/,
+	},
+	{
+		name: 'rejects nested target paths for now',
+		mapper: `/** @mapper */
+export abstract class Mapper {
+  /** @map owner.name = name */
+  abstract toDto(source: { name: string }): { owner: { name: string } };
+}`,
+		expected: /Nested target paths such as 'owner\.name' are not supported yet/,
+	},
+]) {
+	test(name, (t) => {
+		// Arrange
+		const f = fixture(t, mapper);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+// Mapper files are found in the project's own tsconfig; nothing else is read as a root.
+test('only files that can hold a mapper are read as mapping roots', (t) => {
+	// Arrange: the application file has a type error MapperGen has no business reporting.
+	const f = mappers(t, {
+		'app.ts': 'export const answer: string = 42;',
+		'Mapper.ts': `/** @mapper */
+export abstract class Mapper { abstract toDto(source: { id: string }): { id: string }; }`,
+	});
+
+	// Act
+	const compiled = generate(ts, f.project);
+
+	// Assert
+	assert.deepEqual([...compiled.keys()], [join(f.dir, 'Mapper.ts')]);
+});
+
+test('reports a tsconfig that only references other projects', (t) => {
+	// Arrange: the shape several Vite templates give the root tsconfig.json.
+	const f = fixture(t, '');
+	writeFileSync(
+		f.project,
+		JSON.stringify({ files: [], references: [{ path: './tsconfig.app.json' }] }),
+	);
+	writeFileSync(
+		join(f.dir, 'tsconfig.app.json'),
+		JSON.stringify({ compilerOptions: { strict: true }, include: ['*.ts'] }),
+	);
+
+	// Act & Assert
+	assert.throws(
+		() => generate(ts, f.project),
+		/includes no source files of its own, only project references\. Point MapperGen at the tsconfig that includes your source/,
 	);
 });

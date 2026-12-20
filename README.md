@@ -5,8 +5,9 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Generate type-checked object mappings from TypeScript method signatures.
-Write one mapper with explicit exceptions; matching fields are mapped automatically.
-No runtime reflection, framework or ORM required.
+Declare the mapping as an abstract method; matching fields are mapped automatically,
+and one `@map` line covers each exception. No runtime reflection, framework or ORM
+required.
 
 ```ts
 interface SensorRow {
@@ -21,7 +22,7 @@ interface SensorDto {
 
 /** @mapper */
 export abstract class SensorMapping {
-	/** @map target=name source=sensorName */
+	/** @map name = sensorName */
 	abstract toDto(source: SensorRow): SensorDto;
 }
 ```
@@ -30,20 +31,19 @@ export abstract class SensorMapping {
 target field that cannot be mapped and the build fails.
 
 - **No hand-written assignments.** Matching fields are mapped from the signature;
-  annotations cover only the exceptions.
+  rules cover only the exceptions.
 - **Mapping is checked at build time.** Unmapped target fields, incompatible types
-  and malformed mapping rules stop the build with a source location.
+  and malformed rules stop the build with a source location, all at once.
 - **No generated files to manage.** Implementations are produced in memory during the
   build.
 - **Your models stay yours.** No MapperGen annotations, base classes or decorators on
   them.
 - **Nested objects and lists are checked too**, field by field, when mapped with
-  `@delegate`.
+  another mapping method.
 - **Plain objects or real class instances**, with constructors and prototypes intact.
 
 MapperGen checks the mapping, not your data. A converter's own logic is yours to get
-right — `Number(value)` can still return `NaN` — and a tag it does not recognize,
-such as a misspelled `@maps`, is ignored rather than reported.
+right: `Number(value)` can still return `NaN`.
 
 ## Quick start
 
@@ -65,26 +65,14 @@ import { defineConfig } from 'vite';
 import { mapperGen } from 'mappergen/vite';
 
 export default defineConfig({
-	plugins: [mapperGen({ project: 'tsconfig.mappers.json' })],
+	plugins: [mapperGen()],
 });
 ```
 
-Create `tsconfig.mappers.json`:
-
-```json
-{
-	"extends": "./tsconfig.app.json",
-	"include": ["src/mappers/*Mapping.ts"]
-}
-```
-
-Extend whichever config holds your `compilerOptions`. Several Vite templates leave
-`tsconfig.json` as nothing but references to `tsconfig.app.json` and
-`tsconfig.node.json`; extending the root file there inherits no options, and
-MapperGen stops with `strictNullChecks (or strict) must be enabled`.
-
-The project path is relative to Vite's root. Include your mapper files; their
-imported model types are read automatically.
+MapperGen reads your `tsconfig.json` and finds the files that declare a `@mapper`.
+Only those files and what they import are analyzed. If your root `tsconfig.json`
+only references other configs, as several Vite templates do, point the plugin at the
+one that includes your source: `mapperGen({ project: 'tsconfig.app.json' })`.
 
 ### 3. Write a mapper
 
@@ -108,8 +96,8 @@ export class SensorDto {
 /** @mapper */
 export abstract class SensorMapping {
 	/**
-	 * @map target=name source=sensorName
-	 * @convert reading toNumber
+	 * @map name = sensorName
+	 * @map reading = toNumber(reading)
 	 */
 	abstract toDto(source: SensorRow): SensorDto;
 
@@ -140,53 +128,60 @@ Run your normal Vite development or build command. To check mappings without a
 build:
 
 ```sh
-npx mappergen --project tsconfig.mappers.json --validate
+npx mappergen --validate
 ```
 
 ## Rules at a glance
 
-| Rule                                         | Behavior                                                             |
-| -------------------------------------------- | -------------------------------------------------------------------- |
-| Same field name                              | Copy compatible scalar values automatically.                         |
-| Null/undefined mismatch                      | Bridge it automatically when the underlying types match.             |
-| Array of scalars                             | Copy into a new array automatically.                                 |
-| `@map target=targetField source=sourceField` | Rename a source field.                                               |
-| `@convert targetField converterMethod`       | Pass the source value to a handwritten method on the contract.       |
-| `@delegate targetField mappingMethod`        | Map a nested object or array of objects with another mapping method. |
-| `@delegate targetField Contract.method`      | Same, for a contract elsewhere in the project. No import needed.     |
-| `@delegate mappingMethod`                    | On a list mapping method: map every element with that method.        |
-| Source-only field                            | Exclude it from the result.                                          |
+Every rule is one `@map` line on the mapping method, read as "target gets source":
+
+| Rule                                  | Behavior                                                                     |
+| ------------------------------------- | ---------------------------------------------------------------------------- |
+| Same field name                       | Copy compatible scalar values automatically.                                 |
+| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                     |
+| Array of scalars                      | Copy into a new array automatically.                                         |
+| `@map target = source`                | Rename a source field.                                                       |
+| `@map target = method(source)`        | Map the field with a method on this mapper: a converter or a mapping method. |
+| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.             |
+| `@map target = method(.)`             | Map the field from the whole source.                                         |
+| `@map . = method(.)`                  | On a list mapping method: map every element with that method.                |
+| `@ignore target`                      | Leave an optional target out on purpose.                                     |
+| Source-only field                     | Exclude it from the result.                                                  |
+
+The method a rule names decides what happens. An abstract method is a **mapping
+method**: its body is generated and checked field by field. A concrete method is a
+**converter**: your code, called with the source value as declared.
 
 ## Nested objects and lists
 
-`@delegate` maps a field with another mapping method, so the nested mapping is
-generated and checked field by field too, rather than copied by reference. Say
-`SensorRow` also has a `placement` object and a list of `observers`:
+A nested object or an array of objects is mapped with another mapping method, so
+the nested mapping is generated and checked too, rather than copied by reference.
+Say `SensorRow` also has a `placement` object and a list of `observers`:
 
 ```ts
 /** @mapper */
 export abstract class SensorMapping {
 	/**
-	 * @delegate placement toPlacement
-	 * @delegate observers UserMapping.toDto
+	 * @map placement = toPlacement(placement)
+	 * @map observers = UserMapping.toDto(observers)
 	 */
 	abstract toDto(source: SensorRow): SensorDto;
 
-	/** @delegate toDto */
+	/** @map . = toDto(.) */
 	abstract toDtos(source: readonly SensorRow[]): SensorDto[];
 
 	abstract toPlacement(source: PlacementRow): PlacementDto;
 }
 ```
 
-`placement` is mapped by a method on the same contract. `observers` is an array
-mapped by a method on _another_ contract — no import needed — so that method runs for
-each element. Add a field to `PlacementDto` that cannot be mapped and the build
-fails, instead of quietly producing `undefined`.
+`placement` is mapped by a method on the same mapper. `observers` is an array mapped
+by a method on _another_ mapper, with no import needed, so that method runs for each
+element. Add a field to `PlacementDto` that cannot be mapped and the build fails,
+instead of quietly producing `undefined`.
 
 `toDtos` has an array on both sides, which makes it a list mapping method: it maps a
-whole list the way a database query hands it to you, and `@delegate` names the method
-that maps one element.
+whole list the way a database query hands it to you, and `@map . = toDto(.)` names
+the method that maps one element.
 
 See the [mapping rules reference](https://github.com/Hoegsgaard/mappergen/blob/main/docs/mapping-rules.md)
 for recursion, nullable elements, `null`/`undefined` handling and class targets.
@@ -195,40 +190,40 @@ for recursion, nullable elements, `null`/`undefined` handling and class targets.
 
 Some of these are deliberate design choices:
 
-- **Nested objects require explicit delegation.** A nested object or an array of
-  objects needs `@delegate`, so the nested mapping is generated and checked field by
-  field rather than copied by reference.
-- **Contracts, sources and targets have to be concrete.** A mapper contract is a
-  declaration rather than a base class, a whole source or target must be an object
-  shape or an array, and a target class is constructed without arguments. The
+- **Nested objects need a mapping method.** A nested object or an array of objects
+  is never copied by reference; name a mapping method, so the nested mapping is
+  generated and checked field by field.
+- **Mappers, sources and targets have to be concrete.** A mapper is a declaration
+  rather than a base class, a whole source or target must be an object shape or an
+  array, and a target class is constructed without arguments. The
   [reference](https://github.com/Hoegsgaard/mappergen/blob/main/docs/mapping-rules.md)
   has the exact rules.
 
 Others are simply not supported yet, and may change:
 
+- Nested paths such as `@map city = address.city`.
 - `Set` and `Map`.
 - Tuples such as `[string, number]`, as fields or as the whole source or target.
-- Ignore rules, to leave a target field unmapped on purpose.
 - TypeScript project references.
 
 Both lists are enforced by the build, so you will hear about it rather than get a
-silently wrong result. For a workaround today, `@convert` is the escape hatch:
+silently wrong result. For a workaround today, a converter is the escape hatch:
 MapperGen checks the converter's types but does not look inside it.
 
 ## Documentation
 
-- [Mapping rules reference](https://github.com/Hoegsgaard/mappergen/blob/main/docs/mapping-rules.md) — every rule, with nested objects, lists, nullability and class targets.
-- [Troubleshooting](https://github.com/Hoegsgaard/mappergen/blob/main/docs/troubleshooting.md) — build errors and what to change.
-- [Build integration](https://github.com/Hoegsgaard/mappergen/blob/main/docs/build-integration.md) — entry points, Vitest, plugin order, supported Node and TypeScript versions.
+- [Mapping rules reference](https://github.com/Hoegsgaard/mappergen/blob/main/docs/mapping-rules.md): every rule, with nested objects, lists, nullability and class targets.
+- [Troubleshooting](https://github.com/Hoegsgaard/mappergen/blob/main/docs/troubleshooting.md): build errors and what to change.
+- [Build integration](https://github.com/Hoegsgaard/mappergen/blob/main/docs/build-integration.md): entry points, Vitest, plugin order, supported Node and TypeScript versions.
 
 ## Examples
 
 The [basic mapper](https://github.com/Hoegsgaard/mappergen/blob/main/examples/basic/SensorMapping.ts),
-the [contract it delegates to](https://github.com/Hoegsgaard/mappergen/blob/main/examples/basic/UserMapping.ts)
+the [mapper it calls](https://github.com/Hoegsgaard/mappergen/blob/main/examples/basic/UserMapping.ts)
 and their [usage](https://github.com/Hoegsgaard/mappergen/blob/main/examples/basic/main.ts)
 cover automatic null bridging, arrays, a class target, a list mapping method and
-delegation within and across contracts. In a repository checkout, run `npm ci`
-followed by `npm run check` to validate them.
+mapping methods called within and across mappers. In a repository checkout, run
+`npm ci` followed by `npm run check` to validate them.
 
 ## Contributing
 

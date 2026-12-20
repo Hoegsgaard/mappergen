@@ -42,11 +42,11 @@ export class SensorDto {
 /** @mapper */
 export abstract class SensorMapping {
 	/**
-	 * @map target=name source=sensorName
-	 * @convert reading toNumber
-	 * @delegate owner UserMapping.toDto
-	 * @delegate placement toPlacement
-	 * @delegate observers UserMapping.toDto
+	 * @map name = sensorName
+	 * @map reading = toNumber(reading)
+	 * @map owner = UserMapping.toDto(owner)
+	 * @map placement = toPlacement(placement)
+	 * @map observers = UserMapping.toDto(observers)
 	 */
 	abstract toDto(source: SensorRow): SensorDto;
 

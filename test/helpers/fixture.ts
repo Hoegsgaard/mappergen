@@ -22,10 +22,10 @@ const compilerDefaults = {
 	outDir: 'dist',
 };
 
-/** A temporary project with a single contract in Contract.ts, removed when the test ends. */
+/** A temporary project with a single mapper file, Mapper.ts, removed when the test ends. */
 export function fixture(
 	t: TestContext,
-	contract: string,
+	mapper: string,
 	compilerOptions: Record<string, unknown> = {},
 ): Fixture & { source: string } {
 	const dir = mkdtempSync(join(tmpdir(), 'mappergen-'));
@@ -39,14 +39,14 @@ export function fixture(
 			include: ['*.ts'],
 		}),
 	);
-	const source = join(dir, 'Contract.ts');
-	writeFileSync(source, contract);
+	const source = join(dir, 'Mapper.ts');
+	writeFileSync(source, mapper);
 	return { dir, project, source };
 }
 
-// Unlike fixture(), this links the package: a cross-contract delegate makes the
+// Unlike fixture(), this links the package: a call into another mapper makes the
 // generator inject an import of `mappergen`, which then has to resolve.
-export function contracts(
+export function mappers(
 	t: TestContext,
 	files: Record<string, string>,
 	compilerOptions: Record<string, unknown> = {},
@@ -92,8 +92,8 @@ export async function executeFile(f: Fixture, emitted: string) {
 	return import(pathToFileURL(join(f.dir, 'dist', emitted)).href);
 }
 
-/** Generate, compile and instantiate the `Mapper` class of a single-contract fixture. */
+/** Generate, compile and instantiate the `Mapper` class of a single-file fixture. */
 export async function execute(f: Fixture) {
-	const module = await executeFile(f, 'Contract.js');
+	const module = await executeFile(f, 'Mapper.js');
 	return new module.Mapper();
 }

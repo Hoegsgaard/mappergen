@@ -16,6 +16,18 @@ Vite and Vitest are the supported integration. Running a handwritten mapper
 directly with Node or tsx does not generate implementations. Other build systems
 need an adapter around the compiler API.
 
+## Which files are read
+
+MapperGen reads the tsconfig named by `project`, by default `tsconfig.json` in the
+Vite root, and takes the files it includes that mention `@mapper` as the mapping
+project. Only those files and what they import are analyzed and typechecked, so a
+large application costs no more than its mappers. A mapper named across files, as in
+`@map owner = UserMapping.toDto(owner)`, has to be among them.
+
+A root `tsconfig.json` that only references other configs includes no files of its
+own; point `project` at the config that does, such as `tsconfig.app.json`. A
+dedicated config that includes only the mapper files still works, and is not needed.
+
 ## Vitest
 
 Vitest reads `vite.config.ts` unless a separate `vitest.config.ts` overrides it. If
@@ -30,7 +42,7 @@ transformation rather than overwriting it. Plugins that run afterwards receive t
 generated code.
 
 The plugin validates transformed code before building, and regenerates mappings when
-local models or contracts change. Restart the development server after changing
+local models or mappers change. Restart the development server after changing
 compiler settings or installed dependencies. For SSR, the plugin bundles the small
 runtime helper; the compiler is not needed to execute that bundle.
 

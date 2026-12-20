@@ -79,10 +79,11 @@ releases are managed by the project maintainer.
   typecheck of transformed modules.
 - `src/compiler/analyze.ts`: resolves each `@mapper` class into a plan of method and field
   mappings, collecting every error. Uses `targets.ts` (target shapes and class
-  constructors), `delegates.ts` (mapping methods on this or another contract),
-  `copy.ts` (arrays and element copies) and `types.ts` (type predicates).
+  constructors), `calls.ts` (the method a rule names, on this or another mapper),
+  `copy.ts` (arrays and element copies), `types.ts` (type predicates) and `imports.ts`
+  (the value imports generated code adds).
 - `src/compiler/model.ts`: the plan model: rules, expressions, guards, methods and files.
-- `src/compiler/emit.ts`: prints a plan as code, injects imports and produces source maps.
+- `src/compiler/emit.ts`: prints a plan as code, adds imports and produces source maps.
 - `src/compiler/diagnostics.ts`: error reporting with source locations.
 - `src/compiler/annotations.ts`: annotation syntax parsing, independent of compiler types.
 - `src/runtime.ts`: typed mapper instance lookup; no compiler or framework dependencies.
@@ -91,7 +92,7 @@ releases are managed by the project maintainer.
 - `test/`: compiler, diagnostics, runtime, CLI, source map and integration tests.
   `helpers/fixture.ts` builds temporary projects and runs generated mappers;
   `api.types.ts` checks the emitted public declarations during test compilation.
-- `examples/basic/`: two mappers, one delegating to the other, and their usage.
+- `examples/basic/`: two mappers, one calling the other, and their usage.
 
 `tsconfig.json` provides shared strict rules and the editor project for source and
 tests. `tsconfig.build.json` emits the library into `dist/`, including declarations

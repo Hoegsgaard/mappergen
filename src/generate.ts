@@ -25,7 +25,7 @@ export function generate(
 	);
 }
 
-/** Analyze and typecheck mapping implementations with maps back to handwritten contracts. */
+/** Analyze and typecheck mapping implementations with maps back to the handwritten mappers. */
 export function generateWithMaps(
 	ts: typeof TypeScript,
 	project: string,
@@ -41,7 +41,7 @@ export function generateWithMaps(
 
 	const mapped = new Map<string, GeneratedMapper>();
 	for (const plan of plans) mapped.set(resolve(plan.fileName), emitFile(plan));
-	if (!mapped.size) throw new Error('No @mapper contracts found in the project.');
+	if (!mapped.size) throw new Error('No @mapper classes found in the project.');
 
 	typecheckOutputs(
 		ts,

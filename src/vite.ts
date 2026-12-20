@@ -12,7 +12,7 @@ export interface MapperGenOptions {
 }
 
 /** Vite adapter for in-memory TypeScript mapper generation. */
-export function mapperGen({ project = 'tsconfig.mappers.json' }: MapperGenOptions = {}): Plugin {
+export function mapperGen({ project = 'tsconfig.json' }: MapperGenOptions = {}): Plugin {
 	let configPath = resolve(project);
 	let compiled = new Map<string, GeneratedMapper>();
 	let dirty = true;

@@ -2,6 +2,8 @@ import { dirname, resolve } from 'node:path';
 
 import type TypeScript from '@typescript/typescript6';
 
+const EMPTY_FILES_LIST = 18002;
+
 export interface LoadedProject {
 	parsed: TypeScript.ParsedCommandLine;
 	program: TypeScript.Program;
@@ -32,22 +34,36 @@ export function formatDiagnostics(
 	});
 }
 
+/** Load the project and pick out the files that can hold a mapper. */
 export function loadProject(ts: typeof TypeScript, project: string): LoadedProject {
 	const config = ts.readConfigFile(project, ts.sys.readFile);
 	if (config.error) throw new Error(formatDiagnostics(ts, [config.error]));
 
 	const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(project));
-	if (parsed.errors.length) throw new Error(formatDiagnostics(ts, parsed.errors));
+	// An empty `files` list is how a solution-style tsconfig looks; the message below covers it.
+	const errors = parsed.errors.filter((error) => error.code !== EMPTY_FILES_LIST);
+	if (errors.length) throw new Error(formatDiagnostics(ts, errors));
+	if (!parsed.fileNames.length) {
+		throw new Error(
+			parsed.projectReferences?.length
+				? `${project} includes no source files of its own, only project references. Point MapperGen at the tsconfig that includes your source, such as tsconfig.app.json.`
+				: `${project} includes no source files.`,
+		);
+	}
 	if (!(parsed.options.strictNullChecks ?? parsed.options.strict)) {
 		throw new Error('strictNullChecks (or strict) must be enabled.');
 	}
 	if (parsed.projectReferences?.length) throw new Error('Project references are not supported.');
 
-	const roots = parsed.fileNames;
+	// Only files that can hold a mapper become roots; whatever they import follows. A text
+	// scan is far cheaper than parsing, and a false hit costs no more than parsing one file.
+	const roots = parsed.fileNames.filter(
+		(file) => !file.endsWith('.d.ts') && /@map/.test(ts.sys.readFile(file) ?? ''),
+	);
 	return { parsed, program: ts.createProgram(roots, parsed.options), roots };
 }
 
-/** Typecheck transformed modules in memory, including handwritten contracts and converters. */
+/** Typecheck transformed modules in memory, including handwritten mappers and converters. */
 export function typecheckOutputs(
 	ts: typeof TypeScript,
 	parsed: TypeScript.ParsedCommandLine,
