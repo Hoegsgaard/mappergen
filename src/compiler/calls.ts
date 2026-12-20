@@ -14,6 +14,16 @@ export interface ResolvedCall {
 	generated: boolean;
 }
 
+/** A method a rule could name: its types, and whether the build generates it. */
+export interface MethodCandidate {
+	/** As a rule would write it: `toUser`, or `UserMapping.toUser` on another mapper. */
+	label: string;
+	owner: TypeScript.ClassDeclaration;
+	declaration: TypeScript.MethodDeclaration;
+	signature: TypeScript.Signature;
+	generated: boolean;
+}
+
 export interface CallResolver {
 	resolve(
 		ref: MethodRef,
@@ -21,6 +31,14 @@ export interface CallResolver {
 		mapperClass: TypeScript.ClassDeclaration,
 		file: TypeScript.SourceFile,
 	): ResolvedCall;
+	/** Every one-parameter method a rule could name without an error, this mapper's first, then the other mappers' mapping methods. */
+	candidates(mapperClass: TypeScript.ClassDeclaration): MethodCandidate[][];
+	/** How generated code in `file` calls a candidate. */
+	calleeFor(
+		candidate: MethodCandidate,
+		mapperClass: TypeScript.ClassDeclaration,
+		file: TypeScript.SourceFile,
+	): string;
 }
 
 export function formatMethodRef(ref: MethodRef): string {
@@ -38,11 +56,13 @@ export function createCallResolver(
 
 	// A rule may name any mapper the build generates, so a file does not have to import it.
 	// Collected up front because the caller may be compiled first.
+	const mappers: TypeScript.ClassDeclaration[] = [];
 	const mappersByName = new Map<string, TypeScript.ClassDeclaration[]>();
 	for (const file of mappedFiles) {
 		for (const statement of file.statements) {
 			if (!ts.isClassDeclaration(statement) || !statement.name || !isMapper(ts, statement))
 				continue;
+			mappers.push(statement);
 			const name = statement.name.text;
 			mappersByName.set(name, [...(mappersByName.get(name) ?? []), statement]);
 		}
@@ -187,6 +207,71 @@ export function createCallResolver(
 		return { owner: found, reference: referenceMapper(file, found, qualifier, qualifier) };
 	}
 
+	function isMappingMethod(declaration: TypeScript.MethodDeclaration): boolean {
+		return hasModifier(ts, declaration, ts.SyntaxKind.AbstractKeyword) && isPublic(declaration);
+	}
+
+	function isConverter(declaration: TypeScript.MethodDeclaration): boolean {
+		return (
+			!!declaration.body &&
+			!hasModifier(ts, declaration, ts.SyntaxKind.PrivateKeyword) &&
+			!hasModifier(ts, declaration, ts.SyntaxKind.StaticKeyword) &&
+			!declaration.typeParameters?.length
+		);
+	}
+
+	const candidateCache = new Map<TypeScript.ClassDeclaration, MethodCandidate[][]>();
+	function candidates(mapperClass: TypeScript.ClassDeclaration): MethodCandidate[][] {
+		const cached = candidateCache.get(mapperClass);
+		if (cached) return cached;
+
+		const collect = (owner: TypeScript.ClassDeclaration, local: boolean): MethodCandidate[] => {
+			const found: MethodCandidate[] = [];
+			for (const member of owner.members) {
+				if (!ts.isMethodDeclaration(member) || !ts.isIdentifier(member.name)) continue;
+				const generated = isMappingMethod(member);
+				// Converters belong to their own mapper; only mapping methods are reached across mappers.
+				if (!generated && !(local && isConverter(member))) continue;
+				const signature = checker.getSignatureFromDeclaration(member);
+				if (!signature || signature.parameters.length !== 1) continue;
+				found.push({
+					label: local ? member.name.text : `${owner.name?.text}.${member.name.text}`,
+					owner,
+					declaration: member,
+					signature,
+					generated,
+				});
+			}
+			return found;
+		};
+		const tiers = [
+			collect(mapperClass, true),
+			mappers.filter((owner) => owner !== mapperClass).flatMap((owner) => collect(owner, false)),
+		];
+		candidateCache.set(mapperClass, tiers);
+		return tiers;
+	}
+
+	function calleeFor(
+		candidate: MethodCandidate,
+		mapperClass: TypeScript.ClassDeclaration,
+		file: TypeScript.SourceFile,
+	): string {
+		const name = candidate.declaration.name.getText();
+		if (candidate.owner === mapperClass) return `this.${name}`;
+		imports.add(file.fileName, RUNTIME_ALIAS, 'mappergen', {
+			kind: 'named',
+			exported: 'getMapper',
+		});
+		const exported = candidate.owner.name?.text ?? '';
+		// A mapper in the same file is in scope under its own name; any other is imported.
+		const reference =
+			candidate.owner.getSourceFile() === file
+				? exported
+				: referenceMapper(file, candidate.owner, exported, exported);
+		return `${RUNTIME_ALIAS}(${reference}).${name}`;
+	}
+
 	function resolve(
 		ref: MethodRef,
 		method: TypeScript.MethodDeclaration,
@@ -223,5 +308,5 @@ export function createCallResolver(
 		};
 	}
 
-	return { resolve };
+	return { resolve, candidates, calleeFor };
 }

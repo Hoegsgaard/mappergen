@@ -56,7 +56,7 @@ for (const { name, signature, expected } of [
 	{
 		name: 'rejects incompatible types even when field names match',
 		signature: 'abstract toDto(source: { id: number }): { id: string };',
-		expected: /number is not assignable to string/,
+		expected: /Field 'id': nothing maps number to string/,
 	},
 ]) {
 	test(name, (t) => {
@@ -83,7 +83,7 @@ export abstract class Mapper {
 	);
 
 	// Act & Assert
-	assert.throws(() => generate(ts, f.project), /needs an explicit rule: @map/);
+	assert.throws(() => generate(ts, f.project), /nothing maps/);
 });
 
 for (const { name, converter, expected } of [
@@ -416,13 +416,13 @@ for (const { name, source, target, expected } of [
 		name: 'tuple fields need an explicit rule',
 		source: '{ pair: [string, number] }',
 		target: '{ pair: [string, number] }',
-		expected: /needs an explicit rule: @map/,
+		expected: /nothing maps/,
 	},
 	{
 		name: 'Set fields need an explicit rule',
 		source: '{ tags: Set<string> }',
 		target: '{ tags: Set<string> }',
-		expected: /needs an explicit rule: @map/,
+		expected: /nothing maps/,
 	},
 	{
 		name: 'nullable sources cannot fill non-nullable targets',
@@ -437,10 +437,10 @@ for (const { name, source, target, expected } of [
 		expected: /make the target optional or allow null or undefined/,
 	},
 	{
-		name: 'any source fields cannot bypass type safety',
+		name: 'any source fields need a method declared for unknown',
 		source: '{ id: any }',
 		target: '{ id: string }',
-		expected: /Source field 'id' has an unsupported type/,
+		expected: /Field 'id': nothing maps any to string/,
 	},
 	{
 		name: 'any target fields cannot bypass type safety',
@@ -967,7 +967,7 @@ for (const { name, source, target, expected } of [
 		name: 'lifting does not weaken payload type checking',
 		source: '{ id: number | null }',
 		target: '{ id: string | undefined }',
-		expected: /number \| null is not assignable to string \| undefined; add a converter/,
+		expected: /nothing maps number \| null to string \| undefined/,
 	},
 	{
 		name: 'a nullable array cannot fill a required array target',
@@ -1125,25 +1125,26 @@ export abstract class Mapper {
 		);
 	});
 
-	test(`reports an optional source a converter cannot accept (${eopt})`, (t) => {
-		// Arrange
+	test(`bridges an optional source around a converter that cannot take undefined (${eopt})`, async (t) => {
+		// Arrange: without the flag the symbol type keeps `| undefined`; with it the
+		// read type has to be reconstructed, or the converter would receive undefined.
 		const f = fixture(
 			t,
 			`/** @mapper */
 export abstract class Mapper {
   /** @map note = upper(note) */
-  abstract toDto(source: { note?: string }): { note: string };
+  abstract toDto(source: { note?: string }): { note?: string };
   protected upper(value: string): string { return value.toUpperCase(); }
 }`,
 			options,
 		);
 
-		// Act & Assert: without the flag the symbol type keeps `| undefined`; with it the
-		// read type has to be reconstructed, or this surfaces as a raw TS2345 instead.
-		assert.throws(
-			() => generate(ts, f.project),
-			/Converter 'upper' cannot accept field 'note' \(string \| undefined\)/,
-		);
+		// Act
+		const mapper = await execute(f);
+
+		// Assert
+		assert.deepEqual(mapper.toDto({ note: 'a' }), { note: 'A' });
+		assert.deepEqual(mapper.toDto({}), {});
 	});
 }
 
@@ -2283,7 +2284,7 @@ export abstract class Mapper {
 export abstract class Mapper {
   abstract toDtos(source: UserModel[]): UserDto[];
 }`,
-		expected: /Elements need an explicit rule: add @map \. = mappingMethod\(\.\)/,
+		expected: /Method 'toDtos': nothing maps UserModel\[\] to UserDto\[\]/,
 	},
 	{
 		name: 'rejects an element mapping method that cannot produce the target elements',
@@ -2294,7 +2295,7 @@ export abstract class Mapper {
   abstract toDtos(source: UserModel[]): UserDto[];
   abstract toOther(source: UserModel): { id: string };
 }`,
-		expected: /Mapping method 'toOther' cannot produce elements of target/,
+		expected: /Mapping method 'toOther' cannot produce elements of the target/,
 	},
 	{
 		name: 'rejects a nullable element that the target elements cannot hold',
@@ -2313,7 +2314,7 @@ export abstract class Mapper {
 export abstract class Mapper {
   abstract toDto(source: { items: (string | null)[] }): { items: string[] };
 }`,
-		expected: /needs an explicit rule: @map/,
+		expected: /nothing maps/,
 	},
 	{
 		name: 'rejects a tuple as the whole source',
@@ -2367,7 +2368,7 @@ for (const { name, contract, expected } of [
 export abstract class Mapper {
   abstract toOutput(source: { users: UserModel[] }): { users: UserDto[] };
 }`,
-		expected: /Field 'users' needs an explicit rule: @map/,
+		expected: /Field 'users': nothing maps/,
 	},
 	{
 		name: 'rejects a nested array field of objects without a rule',
@@ -2376,7 +2377,7 @@ export abstract class Mapper {
 export abstract class Mapper {
   abstract toOutput(source: { groups: UserModel[][] }): { groups: UserDto[][] };
 }`,
-		expected: /Field 'groups' needs an explicit rule: @map/,
+		expected: /Field 'groups': nothing maps/,
 	},
 	{
 		name: 'rejects array elements whose payloads differ',
@@ -2384,7 +2385,7 @@ export abstract class Mapper {
 export abstract class Mapper {
   abstract toDto(source: { items: (number | null)[] }): { items: (string | undefined)[] };
 }`,
-		expected: /Field 'items' needs an explicit rule: @map/,
+		expected: /Field 'items': nothing maps/,
 	},
 ]) {
 	test(name, (t) => {
@@ -2414,9 +2415,9 @@ export abstract class Empty {}`,
 		() => generate(ts, f.project),
 		(error: Error) => {
 			const reported = error.message.split('\n');
-			assert.match(reported[0] ?? '', /Field 'id': number is not assignable to string/);
+			assert.match(reported[0] ?? '', /Field 'id': nothing maps number to string/);
 			assert.match(reported[1] ?? '', /Unmapped target 'missing'/);
-			assert.match(reported[2] ?? '', /Field 'name': string is not assignable to number/);
+			assert.match(reported[2] ?? '', /Field 'name': nothing maps string to number/);
 			assert.match(reported[3] ?? '', /at least one abstract mapping method/);
 			assert.equal(reported.length, 4);
 			return true;
@@ -2667,4 +2668,371 @@ test('reports a tsconfig that only references other projects', (t) => {
 		() => generate(ts, f.project),
 		/includes no source files of its own, only project references\. Point MapperGen at the tsconfig that includes your source/,
 	);
+});
+
+// Inference: a method whose types fit is found without a rule, when exactly one does.
+const DECIMAL = `class Decimal { constructor(public text: string) {} }`;
+
+test('a converter is found by its types when the field cannot be copied', async (t) => {
+	// Arrange: `note` could pass through `trim`, but a copy needs no converter.
+	const f = fixture(
+		t,
+		`${DECIMAL}
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: { amount: Decimal; note: string }): { amount: number; note: string };
+  protected toNumber(value: Decimal): number { return Number(value.text); }
+  protected trim(value: string): string { return value.trim(); }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ amount: { text: '2.5' }, note: ' x ' }), {
+		amount: 2.5,
+		note: ' x ',
+	});
+});
+
+test('a converter declared for the nullable type wins over one that needs bridging', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${DECIMAL}
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: { amount: Decimal | null }): { amount: number | undefined };
+  protected toNumber(value: Decimal): number { return 1; }
+  protected toOptionalNumber(value: Decimal | null): number | undefined { return value === null ? undefined : 2; }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ amount: { text: 'x' } }), { amount: 2 });
+	assert.deepEqual(mapper.toDto({ amount: null }), { amount: undefined });
+});
+
+test('a converter that cannot take null is bridged: the target decides what an empty value becomes', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${DECIMAL}
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: { amount: Decimal | null; rate: Decimal | null }): { amount: number | undefined; rate?: number };
+  protected toNumber(value: Decimal): number { return Number(value.text); }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ amount: { text: '1' }, rate: { text: '2' } }), {
+		amount: 1,
+		rate: 2,
+	});
+	assert.deepEqual(mapper.toDto({ amount: null, rate: null }), { amount: undefined });
+});
+
+test('a nested object and an array of objects are mapped by the one mapping method with their types', async (t) => {
+	// Arrange: the whole list fits `toUsers`, so it is preferred over mapping element by element.
+	const f = fixture(
+		t,
+		`${NESTED}
+/** @mapper */
+export abstract class Mapper {
+  abstract toOutput(source: { owner: UserModel; users: UserModel[] }): { owner: UserDto; users: UserDto[] };
+  abstract toUser(source: UserModel): UserDto;
+  abstract toUsers(source: UserModel[]): UserDto[];
+}`,
+	);
+
+	// Act
+	const code = generate(ts, f.project).get(f.source) ?? '';
+	const mapper = await execute(f);
+
+	// Assert
+	assert.match(code, /"owner": this\.toUser\(source\["owner"\]\)/);
+	assert.match(code, /"users": this\.toUsers\(source\["users"\]\)/);
+	assert.deepEqual(
+		mapper.toOutput({
+			owner: { id: '1', firstName: 'Ada', secret: 'x' },
+			users: [{ id: '2', firstName: 'Alan', secret: 'y' }],
+		}),
+		{ owner: { id: '1', firstName: 'Ada' }, users: [{ id: '2', firstName: 'Alan' }] },
+	);
+});
+
+test('a mapping method can be inferred for a recursive structure', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`interface Node { id: string; parent: Node | null }
+interface NodeDto { id: string; parent?: NodeDto }
+/** @mapper */
+export abstract class Mapper {
+  abstract toNode(source: Node): NodeDto;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toNode({ id: '1', parent: { id: '0', parent: null } }), {
+		id: '1',
+		parent: { id: '0' },
+	});
+});
+
+test('a list mapping method without a rule finds the element mapping method', async (t) => {
+	// Arrange
+	const f = fixture(
+		t,
+		`${NESTED}
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: UserModel): UserDto;
+  abstract toDtos(source: readonly UserModel[]): UserDto[];
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDtos([{ id: '1', firstName: 'Ada', secret: 'x' }]), [
+		{ id: '1', firstName: 'Ada' },
+	]);
+});
+
+test('a mapping method on another mapper is inferred and imported', async (t) => {
+	// Arrange: nothing imports UserMapping, so the generated code has to.
+	const f = mappers(t, {
+		'User.ts': USER_MAPPER,
+		'Sensor.ts': `import type { UserModel, UserPublicModel } from './User.js';
+/** @mapper */
+export abstract class SensorMapping {
+  abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
+}`,
+	});
+
+	// Act
+	const code = generate(ts, f.project).get(join(f.dir, 'Sensor.ts')) ?? '';
+	const module = await executeFile(f, 'Sensor.js');
+	const users = await import(pathToFileURL(join(f.dir, 'dist', 'User.js')).href);
+
+	// Assert
+	assert.match(
+		code,
+		/import \{ UserMapping as __mappergenMapperUserMapping \} from "\.\/User\.js";/,
+	);
+	const result = new module.SensorMapping().toDto({
+		owner: { id: '1', firstName: 'Ada', secret: 'x' },
+	});
+	assert.ok(result.owner instanceof users.UserPublicModel);
+	assert.deepEqual({ ...result.owner }, { id: '1', firstName: 'Ada' });
+});
+
+test('a mapping method on this mapper wins over one on another mapper', async (t) => {
+	// Arrange
+	const f = mappers(t, {
+		'User.ts': USER_MAPPER,
+		'Sensor.ts': `import type { UserModel, UserPublicModel } from './User.js';
+/** @mapper */
+export abstract class SensorMapping {
+  abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
+  abstract toOwner(source: UserModel): UserPublicModel;
+}`,
+	});
+
+	// Act
+	const code = generate(ts, f.project).get(join(f.dir, 'Sensor.ts')) ?? '';
+
+	// Assert
+	assert.match(code, /"owner": this\.toOwner\(source\["owner"\]\)/);
+	assert.doesNotMatch(code, /__mappergenGetMapper/);
+});
+
+for (const { name, files, expected } of [
+	{
+		name: 'rejects two converters with the same types',
+		files: {
+			'Mapper.ts': `${DECIMAL}
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: { amount: Decimal }): { amount: number };
+  protected first(value: Decimal): number { return 1; }
+  protected second(value: Decimal): number { return 2; }
+}`,
+		},
+		expected:
+			/Field 'amount': several methods map Decimal to number: first, second\. Name one with @map amount = method\(amount\)/,
+	},
+	{
+		name: 'rejects two mappers in the project with the same method types, naming their files',
+		files: {
+			'models.ts': `export interface UserModel { id: string; firstName: string; secret: string }
+export class UserPublicModel { id!: string; firstName!: string }`,
+			'a/User.ts': `import type { UserModel } from '../models.js';
+import { UserPublicModel } from '../models.js';
+/** @mapper */
+export abstract class UserMapping { abstract toUser(source: UserModel): UserPublicModel; }`,
+			'b/User.ts': `import type { UserModel } from '../models.js';
+import { UserPublicModel } from '../models.js';
+/** @mapper */
+export abstract class UserMapping { abstract toUser(source: UserModel): UserPublicModel; }`,
+			'Sensor.ts': `import type { UserModel, UserPublicModel } from './models.js';
+/** @mapper */
+export abstract class SensorMapping {
+  abstract toDto(source: { owner: UserModel }): { owner: UserPublicModel };
+}`,
+		},
+		expected:
+			/several methods map UserModel to UserPublicModel: UserMapping\.toUser in .*a\/User\.ts, UserMapping\.toUser in .*b\/User\.ts/,
+	},
+	{
+		name: 'rejects an any source without a method declared for unknown',
+		files: {
+			'Mapper.ts': `/** @mapper */
+export abstract class Mapper {
+  /** @map changes = parse(changes) */
+  abstract toDto(source: { changes: any }): { changes: string[] };
+  protected parse(value: string): string[] { return [value]; }
+}`,
+		},
+		expected: /Converter 'parse' cannot accept field 'changes' \(any\)/,
+	},
+]) {
+	test(name, (t) => {
+		// Arrange
+		const f = mappers(t, files, {}, ['**/*.ts']);
+
+		// Act & Assert
+		assert.throws(() => generate(ts, f.project), expected);
+	});
+}
+
+test('an any or unknown source goes through a method declared for unknown, named or inferred', async (t) => {
+	// Arrange: the shape of a JSON column from a database is checked by the converter.
+	const f = fixture(
+		t,
+		`/** @mapper */
+export abstract class Mapper {
+  /** @map changes = parse(changes) */
+  abstract toDto(source: { changes: any; extra: unknown }): { changes: string[]; extra: string[] };
+  protected parse(value: unknown): string[] { return Array.isArray(value) ? value.map(String) : []; }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ changes: [1, 2], extra: 'no' }), {
+		changes: ['1', '2'],
+		extra: [],
+	});
+});
+
+test('intersection types are object shapes on both sides', async (t) => {
+	// Arrange: the shape a Prisma payload with includes takes.
+	const f = fixture(
+		t,
+		`interface Row { id: string; secret: string }
+interface Extra { tag: string }
+interface Dto { id: string }
+interface DtoExtra { tag: string }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: Row & Extra): Dto & DtoExtra;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ id: '1', secret: 'x', tag: 't' }), { id: '1', tag: 't' });
+});
+
+test('a converter taking one element is applied to each element of an array', async (t) => {
+	// Arrange: inferred for `tags`, named for `labels`; empty elements take the target element's form.
+	const f = fixture(
+		t,
+		`interface Tag { name: string }
+/** @mapper */
+export abstract class Mapper {
+  /** @map labels = nameOf(labels) */
+  abstract toDto(source: { tags: Tag[]; labels: (Tag | null)[] }): { tags: string[]; labels: (string | undefined)[] };
+  protected nameOf(tag: Tag): string { return tag.name; }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+
+	// Assert
+	assert.deepEqual(mapper.toDto({ tags: [{ name: 'a' }], labels: [{ name: 'b' }, null] }), {
+		tags: ['a'],
+		labels: ['b', undefined],
+	});
+});
+
+test('among structural look-alikes, the method declared for the exact types wins', async (t) => {
+	// Arrange: Reference and Output have the same fields, so each method's result fits either target.
+	const f = fixture(
+		t,
+		`interface Category { id: string; name: string }
+class Reference { id!: string; name!: string }
+class Output { id!: string; name!: string }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDto(source: { category: Category | null; parent: Category }): { category?: Output; parent: Reference };
+  abstract toOutput(source: Category): Output;
+  abstract toReference(source: Category): Reference;
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+	const result = mapper.toDto({ category: { id: '1', name: 'a' }, parent: { id: '2', name: 'b' } });
+
+	// Assert
+	assert.equal(result.category.constructor.name, 'Output');
+	assert.equal(result.parent.constructor.name, 'Reference');
+});
+
+test('a method declared for the exact types beats a look-alike that takes the whole list', async (t) => {
+	// Arrange: `toEvents` returns a structurally compatible list, but `toEntry` is declared for the element type.
+	const f = fixture(
+		t,
+		`interface Entry { id: string; action: string; note: string }
+class EntryDto { id!: string; action!: string; note?: string }
+class EventDto { id!: string; action!: string }
+/** @mapper */
+export abstract class Mapper {
+  abstract toDetail(source: { history: Entry[] }): { history: EntryDto[] };
+  abstract toTrack(source: { history: Entry[] }): { history: EventDto[] };
+  abstract toEntry(source: Entry): EntryDto;
+  protected toEvents(entries: Entry[]): EventDto[] { return entries.filter((e) => e.action !== 'internal').map((e) => ({ id: e.id, action: e.action })); }
+}`,
+	);
+
+	// Act
+	const mapper = await execute(f);
+	const history = [{ id: '1', action: 'internal', note: 'n' }];
+
+	// Assert
+	assert.deepEqual(
+		mapper.toDetail({ history }).history.map((e: object) => ({ ...e })),
+		[{ id: '1', action: 'internal', note: 'n' }],
+	);
+	assert.deepEqual(mapper.toTrack({ history }), { history: [] });
 });

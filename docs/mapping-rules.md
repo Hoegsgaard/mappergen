@@ -5,6 +5,7 @@ mapper, start with the [README](../README.md).
 
 - [The mapper](#the-mapper)
 - [Rules](#rules)
+- [Finding a method by its types](#finding-a-method-by-its-types)
 - [Converters and mapping methods](#converters-and-mapping-methods)
 - [Nested objects](#nested-objects)
 - [Lists and arrays](#lists-and-arrays)
@@ -32,20 +33,21 @@ go through a converter.
 ## Rules
 
 Rules are JSDoc tags on the mapping method. Each `@map` line reads as "target gets
-source": the target field on the left, where the value comes from on the right.
+source": the target field on the left, where the value comes from on the right. Most
+fields need none: see [Finding a method by its types](#finding-a-method-by-its-types).
 
-| Rule                                  | Behavior                                                                     |
-| ------------------------------------- | ---------------------------------------------------------------------------- |
-| Same field name                       | Copy compatible scalar values automatically.                                 |
-| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                     |
-| Array of scalars                      | Copy into a new array automatically.                                         |
-| `@map target = source`                | Rename a source field.                                                       |
-| `@map target = method(source)`        | Map the field with a method on this mapper: a converter or a mapping method. |
-| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.             |
-| `@map target = method(.)`             | Map the field from the whole source.                                         |
-| `@map . = method(.)`                  | On a list mapping method: map every element with that method.                |
-| `@ignore target`                      | Leave an optional target out on purpose.                                     |
-| Source-only field                     | Exclude it from the result.                                                  |
+| Rule                                  | Behavior                                                                   |
+| ------------------------------------- | -------------------------------------------------------------------------- |
+| Same field name                       | Copy compatible scalar values, or call the one method whose types fit.     |
+| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                   |
+| Array of scalars                      | Copy into a new array automatically.                                       |
+| `@map target = source`                | Rename a source field. The value is then copied or converted the same way. |
+| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method on this mapper.  |
+| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.           |
+| `@map target = method(.)`             | Map the field from the whole source.                                       |
+| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                |
+| `@ignore target`                      | Leave an optional target out on purpose.                                   |
+| Source-only field                     | Exclude it from the result.                                                |
 
 Whitespace around `=` and inside the parentheses is free: `@map name=sensorName` and
 `@map name = sensorName` are the same rule. `.` stands for the whole value, on either
@@ -70,24 +72,74 @@ Other JSDoc tags, including documentation tags such as `@param` and `@see`, are 
 alone. A tag that looks like a misspelled rule, such as `@maps` or `@ignor`, is
 reported with the spelling MapperGen expected.
 
+## Finding a method by its types
+
+When a field cannot be copied, MapperGen looks for a method whose parameter accepts
+the source value and whose result fits the target: first among this mapper's own
+methods, then among the mapping methods of every other `@mapper` in the project.
+Exactly one has to fit; the field then needs no rule.
+
+```ts
+/** @mapper */
+export abstract class SensorMapping {
+	abstract toDto(source: SensorRow): SensorDto;
+
+	abstract toPlacement(source: PlacementRow): PlacementDto;
+
+	protected toNumber(value: Decimal): number {
+		return value.toNumber();
+	}
+}
+```
+
+Here `reading: Decimal` becomes `reading: number` through `toNumber`, `placement`
+goes through `toPlacement`, and `owner: UserRow` through `UserMapping.toDto` in
+another file, all without a rule.
+
+When several methods fit, a method declared for exactly the field's types wins over
+one whose types merely happen to be compatible, so two look-alike classes with the
+same fields still find their own methods, and a converter for a different list type
+does not take over a list it happens to fit. Among equally exact methods, how the
+method takes the value decides:
+
+1. The whole value as declared, nullable or not.
+2. The whole value with `null`/`undefined` kept away from it, bridged as under
+   [Null and undefined](#null-and-undefined).
+3. Each element of an array, as declared.
+4. Each element, with empty elements bridged.
+
+When that still leaves several methods, the build stops and lists them; name one
+with `@map`. A field that is copied needs no method and never looks for one, so a
+converter from `string` to `string` is only used where it is named.
+
+A method is never applied to its own whole source. A mapping method may be found for
+a field of its own source, which is how a recursive structure maps itself.
+
+An `any` or `unknown` source field carries no type to match, so only a method whose
+parameter is `unknown` takes it, named or found. That is the place to validate a JSON
+column from the database.
+
 ## Converters and mapping methods
 
-A rule may name a method on the mapper, and the method decides what happens:
+A method named in a rule, or found by its types, is one of two things:
 
 - An **abstract** method is a mapping method. MapperGen generates its body and
-  checks the nested mapping field by field, exactly like the outer one. Null and
-  undefined are bridged at the call site, because a generated method cannot accept
-  them.
-- A **concrete** method is a converter: your code, called with the source value
-  exactly as declared, nullable or not. MapperGen checks that the converter accepts
-  the source field and that its result fits the target, and does not look inside it.
+  checks the nested mapping field by field, exactly like the outer one.
+- A **concrete** method is a converter: your code. MapperGen checks that it accepts
+  the source value and that its result fits the target, and does not look inside it.
+
+Both are called the same way. A method that accepts the source value as declared,
+`null` and all, gets it as it is. A method that does not accept `null` or
+`undefined` never sees them: the empty case is bridged at the call site, and the
+target decides what appears instead, following [Null and undefined](#null-and-undefined).
+A method that takes one element is applied to each element of an array, with empty
+elements decided by the target element.
 
 ```ts
 /** @mapper */
 export abstract class SensorMapping {
 	/**
 	 * @map reading = toNumber(reading)
-	 * @map placement = toPlacement(placement)
 	 * @map label = describe(.)
 	 */
 	abstract toDto(source: SensorRow): SensorDto;
@@ -106,13 +158,16 @@ export abstract class SensorMapping {
 
 `toNumber` and `describe` are converters; `toPlacement` is a mapping method.
 `describe(.)` receives the whole source, for a target that is computed from several
-fields. Converters must be public or protected instance methods without type
-parameters.
+fields; a rule is always needed for that, since nothing else says which target the
+method serves. Converters must be public or protected instance methods without type
+parameters, and belong to their own mapper: only mapping methods are reached across
+mappers.
 
 ## Nested objects
 
 A nested object field is mapped by another mapping method, on this mapper or on
-another one in the project. The simplest form names a method on the same mapper:
+another one in the project. Without a rule, the one mapping method with the field's
+types is used; a rule names one when you want to be explicit, or when several fit:
 
 ```ts
 /** @mapper */
@@ -126,7 +181,8 @@ export abstract class SensorMapping {
 
 The nested mapping is generated and checked field by field, so adding a field to
 `PlacementDto` that cannot be mapped fails the build instead of silently producing
-`undefined`. Without a rule, a nested object is an error, never a reference copy.
+`undefined`. A nested object is never copied by reference: when no method fits, the
+build stops.
 
 The mapping method may be declared in any order relative to its caller, may serve
 several fields, and may be the mapping method itself for recursive structures. A
@@ -134,8 +190,8 @@ cycle between mapping methods is allowed, and ends where the data does: an absen
 optional field, a `null`, or an empty array. The types cannot promise that, though;
 data that genuinely contains a cycle recurses until the stack runs out.
 
-A mapping method on **another mapper** is named `Mapper.method`, so a mapper you
-already use on its own can be reused instead of duplicated:
+A mapping method on **another mapper** is found the same way, or named as
+`Mapper.method`:
 
 ```ts
 /** @mapper */
@@ -145,12 +201,12 @@ export abstract class SensorMapping {
 }
 ```
 
-No import of `UserMapping` is needed. The name is resolved in the file's scope, then
-against the project's `@mapper` classes, where it must be unambiguous, and the
-generated code imports the mapper itself, calling it through its cached `getMapper`
-instance. It still has to carry `@mapper` and belong to the mapping project, or it is
-never generated. Only mapping methods can be called across mappers; converters stay
-with their own mapper.
+No import of `UserMapping` is needed. A named mapper is resolved in the file's scope,
+then against the project's `@mapper` classes, where it must be unambiguous. Either
+way the generated code imports the mapper itself and calls it through its cached
+`getMapper` instance. The mapper has to carry `@mapper` and belong to the mapping
+project, or it is never generated. Only mapping methods are reached across mappers;
+converters stay with their own.
 
 A mapping method's parameter cannot be nullable, so MapperGen bridges the empty case
 at the call site: `null`, `undefined` and absent values never reach the method, and
@@ -167,8 +223,9 @@ the target never shares the source's list:
 abstract toDto(source: { tags: string[] }): { tags: string[] };
 ```
 
-An array of objects takes a mapping method, exactly like a single nested object. The
-method maps one element and MapperGen generates the loop:
+An array of objects takes a mapping method, exactly like a single nested object: the
+one method with the element's types is used, or the one you name. The method maps one
+element and MapperGen generates the loop:
 
 ```ts
 /** @mapper */
@@ -179,27 +236,24 @@ export abstract class SensorMapping {
 ```
 
 A mapping method whose source and target are both arrays is a **list mapping
-method**. It has no fields of its own, so its one rule is `@map . = method(.)`, naming
-the method that maps one element. Useful at a service boundary, where a query returns
-a list:
+method**. It has no fields of its own; the element mapping method is found by its
+types, or named with `@map . = method(.)`. Useful at a service boundary, where a query
+returns a list:
 
 ```ts
 /** @mapper */
 export abstract class UserMapping {
 	abstract toDto(source: UserRow): UserDto;
 
-	/** @map . = toDto(.) */
 	abstract toDtos(source: readonly UserRow[]): UserDto[];
 }
 ```
 
 Both sides must be arrays; a list source with an object target, or the other way
 round, is an error. `readonly T[]` and `ReadonlyArray<T>` work on either side. A
-list mapping method is an ordinary mapping method, so a field may use one:
-`@map observers = toDtos(observers)` calls it directly instead of mapping element by
-element. MapperGen tries the whole value first and falls back to the elements, so
-the same rule works whether the method takes one element or the list. A converter
-named on a list mapping method receives the whole list.
+list mapping method is an ordinary mapping method, so a field may use one: a method
+that takes the whole list is preferred over mapping element by element, whether found
+or named. A converter that takes one element is applied per element the same way.
 
 A tuple is not an array here. Copying `[string, number]` with a spread would produce
 `(string | number)[]`, which no longer fits the tuple, so a tuple field reports
@@ -240,11 +294,11 @@ A target that allows neither `null`, `undefined` nor absence still fails the bui
 `string | null` into `string` has nowhere to put the missing case. Bridging also
 never weakens type checking: `number | null` into `string | undefined` still fails.
 
-A converter disables bridging for its field and assigns the converter's result as-is.
-Use one when you want an optional target set to `undefined` rather than omitted. A
-converter receives the source value exactly as declared, nullable or not. A mapping
-method is the opposite: bridging stays on, because a generated mapping method cannot
-accept `null` or `undefined`.
+A converter that accepts the nullable source type gets the value as it is and its
+result is assigned as-is, which is how to set an optional target to `undefined`
+rather than omit it. A converter or mapping method that does not accept `null` or
+`undefined` is bridged like a copy: the empty case never reaches it, and the target
+decides what appears.
 
 Optional target fields still require a source, or an `@ignore`. When both fields are
 optional and there is no converter, an absent source field is omitted from the
@@ -259,7 +313,8 @@ methods, accessors and private/protected state are retained, not copied from the
 source.
 
 The target class may be imported with `import type`; generated code adds the value
-import it needs. Named, default and namespace imports are supported. Use the class
+import it needs. A source or target may also be an intersection of object shapes,
+such as a database row joined with its relations. Named, default and namespace imports are supported. Use the class
 reference itself as the return type, rather than a type alias to the class.
 
 Class targets must be concrete and have a public constructor callable without

@@ -30,12 +30,10 @@ export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
 		return ctx.diagnostics.fail(node, message);
 	}
 
-	function getObjectProperties(
-		type: TypeScript.Type,
-		node: TypeScript.Node,
-		label: string,
-	): TypeScript.Symbol[] {
-		if (
+	/** A concrete object shape: an object type, or an intersection of them. */
+	function isShape(type: TypeScript.Type): boolean {
+		if (type.isIntersection()) return type.types.every(isShape);
+		return !(
 			types.isUnsupportedType(type) ||
 			type.isUnion() ||
 			checker.isArrayType(type) ||
@@ -43,7 +41,15 @@ export function createTargetAnalysis(ctx: AnalysisContext): TargetAnalysis {
 			!(type.flags & ts.TypeFlags.Object) ||
 			checker.getIndexInfosOfType(type).length ||
 			checker.getSignaturesOfType(type, ts.SignatureKind.Call).length
-		) {
+		);
+	}
+
+	function getObjectProperties(
+		type: TypeScript.Type,
+		node: TypeScript.Node,
+		label: string,
+	): TypeScript.Symbol[] {
+		if (!isShape(type)) {
 			fail(
 				node,
 				`${label} must be a concrete object shape or an array; unions, tuples, index signatures and call signatures are unsupported.`,

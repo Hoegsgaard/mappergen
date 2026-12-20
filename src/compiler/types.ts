@@ -5,6 +5,8 @@ import type { Empty } from './model.js';
 export interface TypeTools {
 	getSymbolType(symbol: TypeScript.Symbol | undefined): TypeScript.Type;
 	isUnsupportedType(type: TypeScript.Type): boolean;
+	/** `any` or `unknown`: a value that says nothing about itself. */
+	isOpaque(type: TypeScript.Type): boolean;
 	canCopyDirectly(type: TypeScript.Type): boolean;
 	hasFlag(type: TypeScript.Type, flag: TypeScript.TypeFlags): boolean;
 	isEmpty(type: TypeScript.Type): boolean;
@@ -13,6 +15,9 @@ export interface TypeTools {
 }
 
 export function createTypeTools(ts: typeof TypeScript, checker: TypeScript.TypeChecker): TypeTools {
+	const isOpaque = (type: TypeScript.Type): boolean =>
+		Boolean(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
+
 	const isUnsupportedType = (type: TypeScript.Type): boolean =>
 		Boolean(
 			type.flags &
@@ -54,6 +59,7 @@ export function createTypeTools(ts: typeof TypeScript, checker: TypeScript.TypeC
 			return checker.getTypeOfSymbolAtLocation(symbol, declaration);
 		},
 		isUnsupportedType,
+		isOpaque,
 		canCopyDirectly,
 		hasFlag,
 		isEmpty: (type) => hasFlag(type, ts.TypeFlags.Null) || hasFlag(type, ts.TypeFlags.Undefined),

@@ -11,12 +11,13 @@ export interface CopyPlanner {
 		expression: Expr,
 		depth: number,
 	): Expr | undefined;
-	/** Map each element of an array with a mapping method. */
+	/** Map each element of an array with a method; with `bridge`, empty elements skip the call. */
 	mapElements(
 		callee: string,
 		expression: Expr,
 		from: TypeScript.Type,
 		to: TypeScript.Type,
+		bridge: boolean,
 	): Expr | undefined;
 }
 
@@ -64,10 +65,12 @@ export function createCopyPlanner(checker: TypeScript.TypeChecker, types: TypeTo
 		expression: Expr,
 		from: TypeScript.Type,
 		to: TypeScript.Type,
+		bridge: boolean,
 	): Expr | undefined {
 		const item = '__mappergenItem0';
 		const call: Expr = { kind: 'call', callee, argument: { kind: 'item', name: item } };
-		if (!types.isEmpty(from)) return { kind: 'map', argument: expression, item, body: call };
+		if (!bridge || !types.isEmpty(from))
+			return { kind: 'map', argument: expression, item, body: call };
 		const empty = types.emptyElement(to);
 		return empty
 			? {

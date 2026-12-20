@@ -16,8 +16,23 @@ export function createImportRegistry(): ImportRegistry {
 				imports = new Map();
 				files.set(fileName, imports);
 			}
-			if (!imports.has(alias)) imports.set(alias, { alias, specifier, binding });
-			return alias;
+			// The same import is added once; a different one behind the same alias gets a number.
+			for (let n = 0; ; n++) {
+				const name = n ? `${alias}${n}` : alias;
+				const existing = imports.get(name);
+				if (!existing) {
+					imports.set(name, { alias: name, specifier, binding });
+					return name;
+				}
+				if (
+					existing.specifier === specifier &&
+					existing.binding.kind === binding.kind &&
+					(binding.kind !== 'named' ||
+						existing.binding.kind !== 'named' ||
+						existing.binding.exported === binding.exported)
+				)
+					return name;
+			}
 		},
 		forFile(fileName) {
 			return [...(files.get(fileName)?.values() ?? [])];

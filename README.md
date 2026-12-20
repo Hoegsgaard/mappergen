@@ -133,24 +133,26 @@ npx mappergen --validate
 
 ## Rules at a glance
 
-Every rule is one `@map` line on the mapping method, read as "target gets source":
+Most fields need no rule. A field with the same name is copied, or, when the types
+differ, mapped by the one method on the mapper whose types fit. A rule is one `@map`
+line on the mapping method, read as "target gets source":
 
-| Rule                                  | Behavior                                                                     |
-| ------------------------------------- | ---------------------------------------------------------------------------- |
-| Same field name                       | Copy compatible scalar values automatically.                                 |
-| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                     |
-| Array of scalars                      | Copy into a new array automatically.                                         |
-| `@map target = source`                | Rename a source field.                                                       |
-| `@map target = method(source)`        | Map the field with a method on this mapper: a converter or a mapping method. |
-| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.             |
-| `@map target = method(.)`             | Map the field from the whole source.                                         |
-| `@map . = method(.)`                  | On a list mapping method: map every element with that method.                |
-| `@ignore target`                      | Leave an optional target out on purpose.                                     |
-| Source-only field                     | Exclude it from the result.                                                  |
+| Rule                                  | Behavior                                                                   |
+| ------------------------------------- | -------------------------------------------------------------------------- |
+| Same field name, same type            | Copy the value. Arrays of scalars are copied into a new array.             |
+| Null/undefined mismatch               | Bridge it automatically when the underlying types match.                   |
+| Same field name, different type       | Call the one method whose parameter and result fit, on this or any mapper. |
+| `@map target = source`                | Rename a source field. The types are matched the same way.                 |
+| `@map target = method(source)`        | Name the method yourself: a converter or a mapping method.                 |
+| `@map target = Mapper.method(source)` | Same, with a mapping method on another mapper. No import needed.           |
+| `@map target = method(.)`             | Map the field from the whole source.                                       |
+| `@map . = method(.)`                  | On a list mapping method: name the method for each element.                |
+| `@ignore target`                      | Leave an optional target out on purpose.                                   |
+| Source-only field                     | Exclude it from the result.                                                |
 
-The method a rule names decides what happens. An abstract method is a **mapping
-method**: its body is generated and checked field by field. A concrete method is a
-**converter**: your code, called with the source value as declared.
+A method is matched by its types: an abstract method is a **mapping method**, whose
+body is generated and checked field by field; a concrete method is a **converter**,
+your code. When several methods fit a field, the build asks you to name one.
 
 ## Nested objects and lists
 
@@ -161,27 +163,23 @@ Say `SensorRow` also has a `placement` object and a list of `observers`:
 ```ts
 /** @mapper */
 export abstract class SensorMapping {
-	/**
-	 * @map placement = toPlacement(placement)
-	 * @map observers = UserMapping.toDto(observers)
-	 */
 	abstract toDto(source: SensorRow): SensorDto;
 
-	/** @map . = toDto(.) */
 	abstract toDtos(source: readonly SensorRow[]): SensorDto[];
 
 	abstract toPlacement(source: PlacementRow): PlacementDto;
 }
 ```
 
-`placement` is mapped by a method on the same mapper. `observers` is an array mapped
-by a method on _another_ mapper, with no import needed, so that method runs for each
-element. Add a field to `PlacementDto` that cannot be mapped and the build fails,
-instead of quietly producing `undefined`.
+No rules at all. `placement` is mapped by `toPlacement`, the one method that takes a
+`PlacementRow` and gives a `PlacementDto`. `observers` is an array of `UserRow`, mapped
+by `UserMapping.toDto` on _another_ mapper in the project, with no import needed, so
+that method runs for each element. Add a field to `PlacementDto` that cannot be
+mapped and the build fails, instead of quietly producing `undefined`.
 
 `toDtos` has an array on both sides, which makes it a list mapping method: it maps a
-whole list the way a database query hands it to you, and `@map . = toDto(.)` names
-the method that maps one element.
+whole list the way a database query hands it to you, element by element through
+`toDto`.
 
 See the [mapping rules reference](https://github.com/Hoegsgaard/mappergen/blob/main/docs/mapping-rules.md)
 for recursion, nullable elements, `null`/`undefined` handling and class targets.
@@ -191,8 +189,8 @@ for recursion, nullable elements, `null`/`undefined` handling and class targets.
 Some of these are deliberate design choices:
 
 - **Nested objects need a mapping method.** A nested object or an array of objects
-  is never copied by reference; name a mapping method, so the nested mapping is
-  generated and checked field by field.
+  is never copied by reference; a mapping method with its types has to exist, so the
+  nested mapping is generated and checked field by field.
 - **Mappers, sources and targets have to be concrete.** A mapper is a declaration
   rather than a base class, a whole source or target must be an object shape or an
   array, and a target class is constructed without arguments. The
@@ -208,7 +206,8 @@ Others are simply not supported yet, and may change:
 
 Both lists are enforced by the build, so you will hear about it rather than get a
 silently wrong result. For a workaround today, a converter is the escape hatch:
-MapperGen checks the converter's types but does not look inside it.
+MapperGen checks the converter's types but does not look inside it. A JSON column
+typed `any` goes through a converter that takes `unknown`.
 
 ## Documentation
 
