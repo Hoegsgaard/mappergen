@@ -16,13 +16,18 @@ Open **Actions → Release → Run workflow**, select the default branch (normal
 `main`), and choose **patch**, **minor** or **major**. Leave **publish unchecked**
 for a preview. No manual version edit, commit, tag or GitHub Release is needed.
 
+The changes must be described under `## Unreleased` in
+[CHANGELOG.md](../CHANGELOG.md); the workflow stops if nothing is. It renames the heading
+to the version and date, and shows the section in the run summary.
+
 Both modes run the CI matrix, increment package.json and package-lock.json inside
 the runner, verify the versioned package, build a tarball, dry-run npm publication
 and upload the tarball as an artifact. A preview does not push or publish anything.
 
-With **publish checked**, the workflow also creates a version commit and annotated
-`v<version>` tag, pushes both atomically, publishes the tarball built from that commit,
-and creates a GitHub Release with generated release notes and the tarball attached.
+With **publish checked**, the workflow also commits the version and changelog, creates
+an annotated `v<version>` tag, pushes both atomically, publishes the tarball built from
+that commit, and creates a GitHub Release with the changelog section, the generated list of pull
+requests and the tarball attached.
 The workflow stops if the branch moved since dispatch; start again from its latest
 commit. Releases run one at a time and are not cancelled midway by a later run.
 
@@ -30,8 +35,8 @@ commit. Releases run one at a time and are not cancelled midway by a later run.
 
 Start Release from the default branch, choose the version increment and enable
 **publish**.
-The workflow updates the version and lockfile automatically; do not create a tag
-or GitHub Release beforehand. Verify the published quickstart after publication.
+The workflow updates the version, lockfile and changelog automatically; do not create a
+tag or GitHub Release beforehand. Verify the published quickstart after publication.
 
 The workflow only supports stable patch/minor/major releases. It does not publish
 on ordinary pushes or merges. GITHUB_TOKEN pushes do not trigger another push CI

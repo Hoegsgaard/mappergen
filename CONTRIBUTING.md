@@ -39,6 +39,8 @@ by these checks.
   Act and Assert. Add tests for meaningful behavior, not to meet a coverage target.
 - Update the relevant documentation and example when public behavior changes.
   Keep examples fictional and framework-neutral.
+- Describe a change users notice under `## Unreleased` in [CHANGELOG.md](CHANGELOG.md),
+  in the form its introduction gives. Add the heading at the top if it is missing.
 - Keep compiler analysis, runtime and adapters separate. Preserve the single
   handwritten mapper API, and add abstractions only for distinct responsibilities.
 - Edit source files, not generated output. Do not commit `dist/`, `.test-dist/` or
@@ -97,6 +99,7 @@ releases are managed by the project maintainer.
   copy of the compiler in `dist/cjs`; diagnostics, completion and rename inside rules.
 - `scripts/build.mjs`: the build, including the CommonJS copies of the runtime, the
   compiler and the plugin. `scripts/bench.mjs` times generated against handwritten code.
+  `scripts/release-changelog.mjs` dates the changelog and writes the release notes.
 - `src/cli.ts`: command-line validation, `--emit` and `--inspect`.
 - `examples/`: three projects typechecked and validated by `npm run verify`; the
   framework ones carry stubs for the packages they would otherwise need.

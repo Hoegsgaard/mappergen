@@ -29,6 +29,7 @@ test('npm tarball exposes working declarations, CLI, compiler and runtime', () =
 		// Assert: ship the public package, without development files.
 		assert.ok(pack);
 		assert.ok(pack.files.some((file) => file.path === 'LICENSE'));
+		assert.ok(pack.files.some((file) => file.path === 'CHANGELOG.md'));
 		assert.ok(pack.files.some((file) => file.path === 'src/runtime.ts'));
 		assert.ok(pack.files.some((file) => file.path === 'dist/runtime.d.ts.map'));
 		assert.ok(pack.files.some((file) => file.path === 'dist/runtime.d.ts'));

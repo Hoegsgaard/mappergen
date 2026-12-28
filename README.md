@@ -245,6 +245,8 @@ typed `any` goes through a converter that takes `unknown`.
 - [Editor support](https://github.com/Hoegsgaard/mappergen/blob/main/docs/editor-support.md): the language service plugin.
 - [Troubleshooting](https://github.com/Hoegsgaard/mappergen/blob/main/docs/troubleshooting.md): build errors and what to change.
 - The [documentation index](https://github.com/Hoegsgaard/mappergen/blob/main/docs/README.md) lists everything.
+- [Changelog](https://github.com/Hoegsgaard/mappergen/blob/main/CHANGELOG.md): what is new in
+  each version, and what an upgrade requires.
 
 ## Examples
 
